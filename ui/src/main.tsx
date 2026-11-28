@@ -1,3 +1,4 @@
+import './tauriBridge';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
@@ -452,7 +453,12 @@ function SearchRows({ results, onJump, rowHeight, searching, onCopy, onError }: 
   </div>;
 }
 
-function App({ seed }: { seed?: SessionSeed }) {
+function App({ seed, theme, setTheme, restoreTheme }: {
+  seed?: SessionSeed;
+  theme: ThemeId;
+  setTheme: (theme: ThemeId) => void;
+  restoreTheme: (theme: ThemeId) => void;
+}) {
   const api = useViewer();
   const session = useSession();
   const [settingsReady, setSettingsReady] = useState(false);
@@ -479,7 +485,6 @@ function App({ seed }: { seed?: SessionSeed }) {
     } catch (error) { fail(error); }
     finally { if (version === modeVersion.current) setModeSwitching(false); }
   }
-  const [theme, setTheme] = useState<ThemeId>(() => resolveTheme(document.documentElement.dataset.theme));
   const [font, setFont] = useState(defaultLogFont);
   const [fontDraft, setFontDraft] = useState(defaultLogFont);
   const [fontSettings, setFontSettings] = useState(false);
@@ -844,12 +849,9 @@ function App({ seed }: { seed?: SessionSeed }) {
     else if (e.type === 'document-error') { setError(e.error || '读取失败'); setFollowing(false); followingRef.current = false; }
     else if (e.type === 'rotated') { setFollowing(false); followingRef.current = false; setError('检测到日志截断或替换，请重新打开文件'); }
   }
-  useLayoutEffect(() => {
-    if (session.active && settingsReady) document.documentElement.dataset.theme = theme;
-  }, [theme, session.active, settingsReady]);
   useEffect(() => {
     if (!api) return;
-    api.settings().then(async s => { setFeatureEnabled({ ssh: s.sshEnabled !== false, telnet: s.telnetEnabled !== false }); if (!historyTouched.current) { if (s.searchHistory !== undefined) { searchHistoryRef.current = s.searchHistory; setSearchHistory(s.searchHistory); } else if (searchHistoryRef.current.length) await api.saveSearchHistory(searchHistoryRef.current); } if (s.version !== __APP_VERSION__) setError('界面与后台版本不一致，请关闭旧窗口并重新启动工具'); setDirectories(s.directories); setTheme(resolveTheme(s.theme)); setFont(s.logFont || defaultLogFont); setProfiles(s.profiles); setJumpProfiles(s.jumpProfiles); if (s.localPaths?.length) { setExtractedPaths(s.localPaths); setSearchScope('extracted'); } const name = s.profiles.find(p => p.name === s.selectedProfile)?.name || s.profiles[0]?.name; if (seed?.kind !== 'ssh') { if (name) await selectProfile(name); else if (s.selectedJump) await selectJump(s.selectedJump); } setSettingsReady(true); }).catch(fail);
+    api.settings().then(async s => { if (session.id === 'default') restoreTheme(resolveTheme(s.theme)); setFeatureEnabled({ ssh: s.sshEnabled !== false, telnet: s.telnetEnabled !== false }); if (!historyTouched.current) { if (s.searchHistory !== undefined) { searchHistoryRef.current = s.searchHistory; setSearchHistory(s.searchHistory); } else if (searchHistoryRef.current.length) await api.saveSearchHistory(searchHistoryRef.current); } if (s.version !== __APP_VERSION__) setError('界面与后台版本不一致，请关闭旧窗口并重新启动工具'); setDirectories(s.directories); setFont(s.logFont || defaultLogFont); setProfiles(s.profiles); setJumpProfiles(s.jumpProfiles); if (s.localPaths?.length) { setExtractedPaths(s.localPaths); setSearchScope('extracted'); } const name = s.profiles.find(p => p.name === s.selectedProfile)?.name || s.profiles[0]?.name; if (seed?.kind !== 'ssh') { if (name) await selectProfile(name); else if (s.selectedJump) await selectJump(s.selectedJump); } setSettingsReady(true); }).catch(fail);
     return api.onEvent(e => {
       if (opening.current && ['ready', 'document-error', 'cache-progress', 'index-progress'].includes(e.type)) pendingEvents.current.push(e);
       else processEvent(e);
@@ -1203,6 +1205,18 @@ function App({ seed }: { seed?: SessionSeed }) {
   </div>;
 }
 function Workspace() {
+  const [theme, setTheme] = useState<ThemeId>(() => resolveTheme(document.documentElement.dataset.theme));
+  const themeChanged = useRef(false);
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  function selectTheme(selected: ThemeId) {
+    themeChanged.current = true;
+    setTheme(selected);
+  }
+  function restoreTheme(saved: ThemeId) {
+    if (!themeChanged.current) setTheme(saved);
+  }
   const [sidebars, setSidebars] = useState(() => {
     try { const saved = JSON.parse(localStorage.getItem('viewer-sidebars') || '{}'); return { left: saved.left === true, right: saved.right === true }; }
     catch { return { left: false, right: false }; }
@@ -1293,7 +1307,7 @@ function Workspace() {
     selected?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [active]);
   const tabBar = <nav className="workspace-tabs" role="tablist" aria-label="会话标签页">{tabs.map(tab => <div key={tab.id} className={`workspace-tab ${active === tab.id ? 'active' : ''}`}><button role="tab" title={tab.seed?.kind === 'log' && tab.id !== 'default' ? `${tab.title}\n${tab.seed.path}` : tab.title} aria-selected={active === tab.id} onClick={() => setActive(tab.id)}>{tab.title}</button>{tab.id !== 'default' && <button aria-label={`关闭 ${tab.title}`} onClick={() => void closeTab(tab.id)}>×</button>}</div>)}</nav>;
-  return <>{tabs.map(tab => <SessionContext.Provider key={tab.id} value={{ fileBrowserOwner, fileBrowserTab, fileBrowserHost, setFileBrowserHost, id: tab.id, active: active === tab.id, leftCollapsed: sidebars.left, rightCollapsed: sidebars.right, toggleLeft: () => toggleSidebar('left'), toggleRight: () => toggleSidebar('right'), registerReconnect: callback => { reconnectHandlers.current.set(tab.id, callback); return () => { if (reconnectHandlers.current.get(tab.id) === callback) reconnectHandlers.current.delete(tab.id); }; }, tabBar, beforeConnect: seed => beforeConnect(tab.id, seed), title: title => setTabs(previous => previous.map(item => item.id === tab.id && item.id !== 'default' ? { ...item, title } : item)) }}><div className="session-workspace" style={{ display: active === tab.id ? undefined : 'none' }}><App seed={tab.seed} /></div></SessionContext.Provider>)}</>;
+  return <>{tabs.map(tab => <SessionContext.Provider key={tab.id} value={{ fileBrowserOwner, fileBrowserTab, fileBrowserHost, setFileBrowserHost, id: tab.id, active: active === tab.id, leftCollapsed: sidebars.left, rightCollapsed: sidebars.right, toggleLeft: () => toggleSidebar('left'), toggleRight: () => toggleSidebar('right'), registerReconnect: callback => { reconnectHandlers.current.set(tab.id, callback); return () => { if (reconnectHandlers.current.get(tab.id) === callback) reconnectHandlers.current.delete(tab.id); }; }, tabBar, beforeConnect: seed => beforeConnect(tab.id, seed), title: title => setTabs(previous => previous.map(item => item.id === tab.id && item.id !== 'default' ? { ...item, title } : item)) }}><div className="session-workspace" style={{ display: active === tab.id ? undefined : 'none' }}><App seed={tab.seed} theme={theme} setTheme={selectTheme} restoreTheme={restoreTheme} /></div></SessionContext.Provider>)}</>;
 }
 function ClipboardFeedback() {
   const [copied, setCopied] = useState(false);
