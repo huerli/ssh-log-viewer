@@ -43,6 +43,7 @@ pub struct UpdateSnapshot {
     pub latest_version: Option<String>,
     pub name: Option<String>,
     pub notes: Option<String>,
+    pub notes_html: Option<String>,
     pub published_at: Option<String>,
     pub release_url: Option<String>,
     pub asset_name: Option<String>,
@@ -64,6 +65,7 @@ impl UpdateSnapshot {
             latest_version: None,
             name: None,
             notes: None,
+            notes_html: None,
             published_at: None,
             release_url: Some(UPDATER_CONFIG.repo_releases_url.to_string()),
             asset_name: None,
@@ -90,6 +92,9 @@ impl UpdateSnapshot {
         }
         if let Some(ref v) = self.notes {
             map.insert("notes".into(), json!(v));
+        }
+        if let Some(ref v) = self.notes_html {
+            map.insert("notesHtml".into(), json!(v));
         }
         if let Some(ref v) = self.published_at {
             map.insert("publishedAt".into(), json!(v));
@@ -195,6 +200,7 @@ impl UpdaterManager {
                     snap.latest_version = info["latest_version"].as_str().map(String::from);
                     snap.name = snap.latest_version.clone();
                     snap.notes = info["notes"].as_str().map(String::from);
+                    snap.notes_html = info["notes_html"].as_str().map(String::from);
                     snap.published_at = info["published_at"].as_str().map(String::from);
                     snap.release_url = info["release_url"].as_str().map(String::from);
                     snap.asset_name = info["asset"].as_str().map(String::from);

@@ -619,10 +619,10 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 .update-release-notes{display:flex;flex-direction:column;gap:8px;min-height:0;flex:1 1 auto;overflow:hidden}
 .release-notes-content{min-height:0;max-height:45vh;overflow:auto;overflow-wrap:anywhere;font-family:inherit;font-size:13px;line-height:1.7;padding:14px 18px;background:var(--log);border:1px solid var(--border);border-radius:8px}
 .release-notes-content p{margin:8px 0;white-space:pre-wrap}
-.release-notes-heading{font-weight:650;font-size:14px;margin:18px 0 8px;color:var(--text)}
-.release-notes-heading.level-1{font-size:17px}
+.release-notes-heading,.release-notes-content :is(h2,h3,h4,h5,h6){font-weight:650;font-size:14px;margin:18px 0 8px;color:var(--text)}
+.release-notes-heading.level-1,.release-notes-content h1{font-size:17px}
 .release-notes-content > :first-child{margin-top:0}
-.release-notes-content ul{padding-left:22px;margin:8px 0 12px}
+.release-notes-content :is(ul,ol){padding-left:22px;margin:8px 0 12px}
 .release-notes-content li{margin:5px 0}
 .release-notes-content code{font-family:"DejaVu Sans Mono",Consolas,monospace;font-size:.92em;background:var(--tint);border-radius:4px;padding:1px 4px}
 .release-notes-content pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;padding:10px;background:var(--tint);border-radius:6px}

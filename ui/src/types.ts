@@ -23,7 +23,7 @@ export type LogFont = { family: string; size: number };
 export type SearchResult = { matches: Match[]; count: number; capped: boolean; truncatedLines: number; files?: number; searchedFiles?: number; errors?: string[]; source?: string; paths?: string[] };
 export type UpdateState = {
   status: 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready' | 'installing' | 'error';
-  currentVersion: string; latestVersion?: string; name?: string; notes?: string; publishedAt?: string;
+  currentVersion: string; latestVersion?: string; name?: string; notes?: string; notesHtml?: string; publishedAt?: string;
   releaseUrl?: string; assetName?: string; size?: number; downloadedBytes?: number; progress?: number;
   installerPath?: string; error?: string; checkedAt?: string; supported: boolean; isPackaged: boolean;
   platform: string; arch: string; autoCheck: boolean;

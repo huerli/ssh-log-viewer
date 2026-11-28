@@ -57,7 +57,7 @@ export function UpdateControl({ settingsOpen }: { settingsOpen: boolean }) {
       {update?.publishedAt && <small className="hint">发布时间：{new Date(update.publishedAt).toLocaleString()}</small>}
       {(error || update?.error) && <p className="settings-error" role="alert">{error || update?.error}</p>}
       {update?.status === 'downloading' && <div className="update-download-progress"><progress aria-label="更新下载进度" max={100} value={update.progress || 0} /><small>{bytes(update.downloadedBytes)} / {bytes(update.size)}</small></div>}
-      {update?.notes && <section className="update-release-notes"><strong>更新说明</strong><ReleaseNotes text={update.notes} /></section>}
+      {update?.notes && <section className="update-release-notes"><strong>更新说明</strong><ReleaseNotes text={update.notes} sanitizedHtml={update.notesHtml} /></section>}
       {update?.isPackaged === false && <p className="hint update-source-hint">当前为源码运行：安装发行版不会覆盖此工作区，安装后请从应用菜单启动新版本。</p>}
       {hasInstaller && <p className="hint">安装将退出应用并断开 SSH / Telnet，请先保存工作。</p>}
       {update?.supported && <small className="hint">自动匹配当前平台 · 安装前校验大小与 SHA-256</small>}

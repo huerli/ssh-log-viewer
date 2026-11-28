@@ -6,7 +6,11 @@ function inline(text: string) {
     part.startsWith('`') && part.endsWith('`') ? <code key={index}>{part.slice(1, -1)}</code> :
     part.startsWith('**') && part.endsWith('**') ? <strong key={index}>{part.slice(2, -2)}</strong> : part);
 }
-export function ReleaseNotes({ text }: { text: string }) {
+export function ReleaseNotes({ text, sanitizedHtml }: { text: string; sanitizedHtml?: string }) {
+  if (sanitizedHtml !== undefined) {
+    // The Rust updater escapes raw HTML and removes link and image destinations.
+    return <div className="release-notes-content" dangerouslySetInnerHTML={{ __html: sanitizedHtml }} />;
+  }
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const blocks: React.ReactNode[] = [];
   let index = 0;
