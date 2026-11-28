@@ -15,3 +15,4 @@
 - （待补充）
 - Windows 在线升级改用 MSI 安装包，与发布工作台的产物格式一致。
 - 更新说明统一使用共享 Markdown 排版，隐藏旧发布模板的内部填写提示。
+- 修复 Windows 在线更新下载成功后，Windows Installer 无法打开 MSI 的问题。
