@@ -1,6 +1,6 @@
 [package]
 name = "ssh-log-viewer"
-version = "0.0.47"
+version = "0.0.48"
 description = "SSH remote log viewer with disk-backed indexing (pure Rust + Tauri v2)"
 authors = ["huerli"]
 edition = "2021"
