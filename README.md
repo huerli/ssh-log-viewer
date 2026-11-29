@@ -1,21 +1,20 @@
 # SSH Log Viewer
 
+纯 **Rust + Tauri v2** 跨平台远程日志查看与终端运维工具（前端采用 React + Vite + TypeScript，后端为纯 Rust 原生进程内实现，零 Electron / Node 运行时依赖）。
+
 ## 快速开始
 
-当前工作区已安装依赖并构建，Linux 下直接运行：
+- Windows：`.\start.cmd`
+- Linux / macOS：`./start.sh`
+
+首次在本地运行前安装前端构建依赖：
 
 ```bash
 cd ssh-log-viewer
-./start.sh
+pnpm install
 ```
 
-Linux 上如果 Electron 报 `No usable sandbox`，可以在本地临时启动：
-
-```bash
-./start.sh --no-sandbox
-```
-
-该参数会关闭本次运行的 Chromium 沙箱。日常使用可由管理员为当前 Electron 可执行文件配置允许 `userns` 的 AppArmor profile，然后继续使用 `./start.sh`。[Chromium AppArmor 配置说明](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)
+`start.cmd` / `start.sh` 会自动执行 `pnpm run build`（构建前端静态资源至 `dist/`）与 `cargo build --profile release-fast --manifest-path src-tauri/Cargo.toml`，并启动本地桌面应用。多平台打包与发布统一通过工作区根目录的 `publish-gui.cmd` / `publish.cmd ssh-log-viewer` 完成。
 
 SSH / Telnet 终端命令栏新增“搜索命令”：按名称、命令内容、设备或分组名搜索当前协议的全部命令，支持用空格组合多个关键词，忽略大小写。点击结果即可执行，带变量的命令会先提示填写参数；按 Esc 或点击 × 清空搜索。 同一个按钮包含多行命令时，第一行立即发送，之后每隔 10 ms 发送下一行，自动跳过空行。
 

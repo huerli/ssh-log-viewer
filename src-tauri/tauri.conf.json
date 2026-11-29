@@ -1,0 +1,44 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SSH Log Viewer",
+  "version": "0.0.47",
+  "identifier": "com.teee.sshlogviewer",
+  "build": {
+    "beforeBuildCommand": "pnpm run build",
+    "beforeDevCommand": "pnpm run dev",
+    "devUrl": "http://127.0.0.1:5173",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "SSH Log Viewer v0.0.47",
+        "width": 1440,
+        "height": 940,
+        "minWidth": 1000,
+        "minHeight": 680,
+        "resizable": true,
+        "backgroundColor": "#101721"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico",
+      "icons/icon.icns"
+    ],
+    "linux": {
+      "deb": {
+        "desktopTemplate": null
+      }
+    }
+  }
+}

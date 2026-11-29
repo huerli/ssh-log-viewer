@@ -1,6 +1,9 @@
 node_modules/
 dist/
 release/
+src-tauri/target/
 *.log
 desktop-failure.png
 artifacts/
+
+/src-tauri/gen/
