@@ -278,8 +278,9 @@ function Highlight({ text, words, sensitive }: { text: string; words: string[]; 
   })}{text.length > visible.length && ' … [超长行显示已截断]'}</>;
 }
 
-function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, onSelect, onError, onBottomChange, rowHeight, selectedLine }:  {
+function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, onSelect, onError, onBottomChange, rowHeight, selectedLine, visible }:  {
   selectedLine: number | null;
+  visible: boolean;
   doc: Doc; words: string[]; sensitive: boolean; bookmarks: Bookmark[]; jump: { line: number; token: number; query?: string; regex?: boolean; caseSensitive?: boolean };
   onSelect(line: number): void; onError(message: string): void;
   filter: LogFilter | null; onContext(text: string, x: number, y: number): void;
@@ -287,7 +288,6 @@ function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, on
   onBottomChange(bottom: boolean): void;
 }) {
   const api = useViewer();
-  const { active: tabActive } = useSession();
   const viewport = useRef<HTMLDivElement>(null);
   const horizontalJump = useRef(-1);
   const scrollPosition = useRef({ top: 0, left: 0 });
@@ -301,6 +301,8 @@ function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, on
   const maxStart = Math.max(0, count - visibleCount);
   const start = Math.min(maxStart, Math.floor(scroll / Math.max(1, totalHeight - height) * maxStart));
   const needed = Math.max(0, start - 30);
+  const shown = rows.filter(row => (row.position ?? row.line) >= start && (row.position ?? row.line) <= start + visibleCount + 1);
+  const hasRows = shown.length > 0;
   useEffect(() => { setRows([]); }, [doc.id, filter?.token]);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -318,12 +320,12 @@ function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, on
     const top = Math.min(maxStart, Math.max(0, line)) / Math.max(1, maxStart) * range;
     scrollLayout.current = { id: doc.id, token: jump.token, ready: doc.ready, filter: filter?.token, maxStart, range };
     scrollPosition.current.top = top;
-    if (tabActive && viewport.current) viewport.current.scrollTop = top;
+    if (visible && viewport.current) viewport.current.scrollTop = top;
     setScroll(top);
-  }, [jump, doc.id, doc.ready, filter?.token, rowHeight, height, tabActive]);
+  }, [jump, doc.id, doc.ready, filter?.token, rowHeight, height, visible]);
   useLayoutEffect(() => {
-    if (tabActive && viewport.current) viewport.current.scrollLeft = scrollPosition.current.left;
-  }, [tabActive]);
+    if (visible && hasRows && viewport.current) viewport.current.scrollLeft = scrollPosition.current.left;
+  }, [visible, hasRows]);
   useEffect(() => {
     let active = true;
     if (!doc.ready) { setRows((doc.preview || []).map((text, line) => ({ text, line }))); return; }
@@ -335,7 +337,7 @@ function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, on
   useLayoutEffect(() => {
     const view = viewport.current;
     const content = view?.querySelector(`[data-line="${jump.line}"] .line-content`);
-    if (!tabActive || !view || !content || !jump.query || horizontalJump.current === jump.token) return;
+    if (!visible || !view || !content || !jump.query || horizontalJump.current === jump.token) return;
     const text = content.textContent || '';
     let at = -1, length = 0;
     try {
@@ -365,9 +367,8 @@ function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, on
       }
       offset += size;
     }
-  }, [rows, jump, height, tabActive]);
+  }, [rows, jump, height, visible]);
   const flashJump = jump.token > 0;
-  const shown = rows.filter(row => (row.position ?? row.line) >= start && (row.position ?? row.line) <= start + visibleCount + 1);
   return <div className="log-viewport" ref={viewport} onCopy={e => {
     const selection = window.getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) return;
@@ -381,8 +382,10 @@ function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, on
     e.clipboardData.setData('text/plain', text);
   }} onScroll={e => {
     const view = e.currentTarget;
-    if (!tabActive || !view.clientHeight) return;
-    scrollPosition.current = { top: view.scrollTop, left: view.scrollLeft };
+    if (!visible || !view.clientHeight) return;
+    scrollPosition.current.top = view.scrollTop;
+    // Rows beyond the current buffer may take a moment to load, during which the viewport has no horizontal range.
+    if (hasRows) scrollPosition.current.left = view.scrollLeft;
     setScroll(view.scrollTop);
     onBottomChange(view.scrollHeight - view.clientHeight - view.scrollTop <= 4);
   }}>
@@ -410,17 +413,31 @@ function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, on
   </div>;
 }
 
-function SearchRows({ results, onJump, rowHeight, searching, onCopy, onError }: { onCopy: () => void; onError: (error: string) => void; searching: boolean; results: SearchResult | null; onJump(match: Match): void; rowHeight: number }) {
+function SearchRows({ results, onJump, rowHeight, searching, onCopy, onError, scrollPosition }: { onCopy: () => void; onError: (error: string) => void; searching: boolean; results: SearchResult | null; onJump(match: Match): void; rowHeight: number; scrollPosition: React.RefObject<{ top: number; left: number }> }) {
   const api = useViewer();
+  const { active: tabActive } = useSession();
   const viewport = useRef<HTMLDivElement>(null);
-  const [top, setTop] = useState(0);
+  const [top, setTop] = useState(() => scrollPosition.current.top);
   const [height, setHeight] = useState(180);
   useEffect(() => {
-    const observer = new ResizeObserver(entries => setHeight(entries[0].contentRect.height));
+    const observer = new ResizeObserver(entries => {
+      if (entries[0].contentRect.height > 0) setHeight(entries[0].contentRect.height);
+    });
     if (viewport.current) observer.observe(viewport.current);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => { setTop(0); if (viewport.current) viewport.current.scrollTop = 0; }, [results === null]);
+  useLayoutEffect(() => {
+    if (results) return;
+    scrollPosition.current = { top: 0, left: 0 };
+    setTop(0);
+    if (viewport.current) { viewport.current.scrollTop = 0; viewport.current.scrollLeft = 0; }
+  }, [results === null, scrollPosition]);
+  useLayoutEffect(() => {
+    if (tabActive && viewport.current) {
+      viewport.current.scrollTop = scrollPosition.current.top;
+      viewport.current.scrollLeft = scrollPosition.current.left;
+    }
+  }, [tabActive, scrollPosition]);
   const [copyMenu, setCopyMenu] = useState<{ x: number; y: number; text: string; selected: boolean } | null>(null);
   useEffect(() => {
     if (!copyMenu) return;
@@ -442,7 +459,11 @@ function SearchRows({ results, onJump, rowHeight, searching, onCopy, onError }: 
   const matches = results?.matches || [];
   const start = Math.max(0, Math.floor(top / rowHeight) - 6);
   const end = Math.min(matches.length, start + Math.ceil(height / rowHeight) + 14);
-  return <div className="result-list search-results" ref={viewport} onScroll={e => setTop(e.currentTarget.scrollTop)}>
+  return <div className="result-list search-results" ref={viewport} onScroll={e => {
+    if (!tabActive || !e.currentTarget.clientHeight) return;
+    scrollPosition.current = { top: e.currentTarget.scrollTop, left: e.currentTarget.scrollLeft };
+    setTop(e.currentTarget.scrollTop);
+  }}>
     <div className="search-result-rows" style={{ paddingTop: start * rowHeight, paddingBottom: Math.max(0, matches.length - end) * rowHeight }}>
       {matches.slice(start, end).map(match => <div className="search-result-row" key={`${match.file || ''}:${match.line}`} onContextMenu={e => { e.preventDefault(); const selected = selectedText(e.currentTarget); setCopyMenu({ x: e.clientX, y: e.clientY, text: selected || match.text, selected: Boolean(selected) }); }} onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') { e.preventDefault(); void copy(selectedText(e.currentTarget) || match.text); } }}><button className="result" onClick={e => { if (!selectedText(e.currentTarget)) onJump(match); }}><small>第 {match.line + 1} 行</small>{match.file && <label className="result-file" title={match.file}>{match.file.split('/').pop()}</label>}<span className="search-result-text">{match.text}</span></button><button className="copy-search-result" aria-label={`复制第 ${match.line + 1} 行日志`} title="复制选中文本；未选中则复制整条日志" onPointerDown={e => e.preventDefault()} onClick={e => void copy(selectedText(e.currentTarget.parentElement!) || match.text)}>复制</button></div>)}
     </div>
@@ -523,6 +544,15 @@ function App({ seed, theme, setTheme, restoreTheme }: {
   const [localPathInput, setLocalPathInput] = useState('');
   const localMode = fileSource === 'local';
   const browseDirectory = localMode ? localListing?.path || '' : directory;
+  const fileListRef = useRef<HTMLDivElement>(null);
+  const fileListScrollTop = useRef(0);
+  useLayoutEffect(() => {
+    fileListScrollTop.current = 0;
+    if (fileListRef.current) fileListRef.current.scrollTop = 0;
+  }, [browseDirectory, fileSource]);
+  useLayoutEffect(() => {
+    if (fileListRef.current) fileListRef.current.scrollTop = fileListScrollTop.current;
+  }, [session.fileBrowserHost, session.fileBrowserOwner, session.active, session.leftCollapsed, localMode]);
   const browseEntries = localMode ? localListing?.entries || [] : entries;
   const canBrowse = localMode ? Boolean(localListing) : Boolean(connection);
   const [filePattern, setFilePattern] = useState('');
@@ -575,6 +605,10 @@ function App({ seed, theme, setTheme, restoreTheme }: {
   const [filtering, setFiltering] = useState(false);
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchResult | null>(null);
+  const resultScrollPosition = useRef({ top: 0, left: 0 });
+  useLayoutEffect(() => {
+    if (!results) resultScrollPosition.current = { top: 0, left: 0 };
+  }, [results === null]);
   const [exporting, setExporting] = useState(false);
   const [resultContext, setResultContext] = useState({ query: '', file: '', regex: false, caseSensitive: false, partial: true });
   const searchToken = useRef('');
@@ -815,6 +849,15 @@ function App({ seed, theme, setTheme, restoreTheme }: {
     setMessage(`本地文件夹 · ${response.entries.filter(entry => !entry.directory).length} 个文件`);
   }
   async function browse(path: string) { if (localMode) await browseLocal(path); else await list(path); }
+  async function refreshFiles() {
+    if (localMode) {
+      const response = await api.listLocal(browseDirectory);
+      if (response) setLocalListing(current => current?.path === browseDirectory ? response : current);
+    } else {
+      const response = await api.list(browseDirectory);
+      if (directoryRef.current === browseDirectory) setEntries(response.entries);
+    }
+  }
   function refreshDownloadedFiles() { void api.downloadedFiles().then(setDownloadedPaths).catch(fail); }
   useEffect(() => { refreshDownloadedFiles(); }, [directories.download, directories.extract]);
   function processEvent(e: ViewerEvent) {
@@ -1065,7 +1108,7 @@ function App({ seed, theme, setTheme, restoreTheme }: {
   const leftPanelId = slotId(session.id, 'left-panel');
   const rightPanelId = slotId(session.id, 'downloads-panel');
   const hasLeftPanel = featureEnabled.ssh || featureEnabled.telnet || Boolean(localListing);
-  const fileBrowser = (featureEnabled.ssh || localListing) ? <section className="file-browser" aria-label={localMode ? '本地文件' : '远程文件'}><div className="panel-title files-title">{localMode ? '本地文件' : '远程文件'} <div className="file-source-controls"><select aria-label="文件来源" value={fileSource} onChange={e => { const source = e.target.value as 'remote' | 'local'; setFileSource(source); setSelectedFile(''); setFilePattern(''); setFilenameFromSelection(false); setSelectionListPattern(''); setSearchScope(source === 'local' ? 'folder' : 'current'); }}><option value="remote">远程</option><option value="local" disabled={!localListing}>本地</option></select><button aria-label="刷新文件列表" disabled={!canBrowse} onClick={() => void run(() => browse(browseDirectory))}>↻</button></div></div>
+  const fileBrowser = (featureEnabled.ssh || localListing) ? <section className="file-browser" aria-label={localMode ? '本地文件' : '远程文件'}><div className="panel-title files-title">{localMode ? '本地文件' : '远程文件'} <div className="file-source-controls"><select aria-label="文件来源" value={fileSource} onChange={e => { const source = e.target.value as 'remote' | 'local'; setFileSource(source); setSelectedFile(''); setFilePattern(''); setFilenameFromSelection(false); setSelectionListPattern(''); setSearchScope(source === 'local' ? 'folder' : 'current'); }}><option value="remote">远程</option><option value="local" disabled={!localListing}>本地</option></select><button aria-label="刷新文件列表" disabled={!canBrowse} onClick={() => void run(refreshFiles)}>↻</button></div></div>
         <form className="path-bar" onSubmit={e => { e.preventDefault(); setPathSuggestionsOpen(false); void run(() => browse(localMode ? localPathInput : pathInput)); }}>
           <div className="path-input-combo" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPathSuggestionsOpen(false); }} onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); setPathSuggestionsOpen(false); } }}>
             <input autoComplete="off" aria-label={localMode ? '本地路径' : '远程路径'} aria-expanded={!localMode && pathSuggestionsOpen} aria-controls={!localMode ? slotId(session.id, 'path-suggestions') : undefined}
@@ -1086,7 +1129,8 @@ function App({ seed, theme, setTheme, restoreTheme }: {
         {activePattern && <small className="pattern-hint">{patternError || `匹配 ${matchedFileCount} 个文件 · 搜索覆盖匹配日志及 .gz · 支持日期/关键词片段`}</small>}
         {localMode && canBrowse && <div className="batch-actions"><button disabled={!!patternError || !matchedArchiveCount || task?.state === 'running'} onClick={() => void extractLocalMatches()}>解压匹配文件（{matchedArchiveCount}）</button></div>}
         {!localMode && activePattern && <div className="batch-actions"><button disabled={!connection || !!patternError || !matchedFileCount || task?.state === 'running'} onClick={() => void transferMatches(false)}>全部下载</button><button disabled={!connection || !!patternError || !matchedFileCount || task?.state === 'running'} onClick={() => void transferMatches(true)}>全部下载并解压</button></div>}
-        <div className={`file-list upload-drop-zone${draggingUpload ? ' dragging' : ''}`} aria-label="文件列表上传区域"
+        <div ref={fileListRef} className={`file-list upload-drop-zone${draggingUpload ? ' dragging' : ''}`} aria-label="文件列表上传区域"
+          onScroll={event => { if (event.currentTarget.clientHeight) fileListScrollTop.current = event.currentTarget.scrollTop; }}
           onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); const allowed = !localMode && !!connection && !uploading && task?.state !== 'running'; event.dataTransfer.dropEffect = allowed ? 'copy' : 'none'; setDraggingUpload(allowed); } }}
           onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDraggingUpload(false); }}
           onDrop={event => void dropUploadFiles(event)}>
@@ -1168,20 +1212,20 @@ function App({ seed, theme, setTheme, restoreTheme }: {
         {filter && <div className="filter-bar"><span title={filter.query}>筛选：{filter.query} · {filter.total.toLocaleString()} 个匹配行{filter.capped ? '（仅展示前 100 万行）' : ''}</span><button onClick={clearFilter}>取消筛选</button></div>}
         {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError('')}>×</button></div>}
         {(['ssh', 'telnet'] as const).map(mode => <div key={mode} id={slotId(session.id, mode + '-display-slot')} className="shared-telnet-display" style={{ display: telnetPage && terminalMode === mode ? 'flex' : 'none' }} />)}
-        {!telnetPage && <div className={`log-drop-zone${draggingLog ? ' dragging' : ''}`} aria-label="日志查看区域"
+        <div className={`log-drop-zone${draggingLog ? ' dragging' : ''}`} aria-label="日志查看区域" style={{ display: telnetPage ? 'none' : undefined }}
           onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = openingState || dropOpening.current ? 'none' : 'copy'; setDraggingLog(!openingState && !dropOpening.current); } }}
           onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDraggingLog(false); }}
           onDrop={event => void dropLocal(event)}>
         {draggingLog && <div className="log-drop-hint">松开以打开本地文件或文件夹</div>}
-        {doc?.documentKind === 'pcap' ? <CaptureViewer key={doc.id} doc={doc} loadError={!doc.ready ? error : undefined} /> : doc?.documentKind === 'sqlite' ? <SqliteViewer key={doc.id} doc={doc} /> : doc && reliableDbSlotSize(doc.name) ? <InlineReliableDbViewer key={doc.id} doc={doc} /> : doc ? <LogView selectedLine={selectedLine} onBottomChange={bottom => { atBottomRef.current = bottom; }} key={doc.id} rowHeight={logLineHeight(font.size)} doc={doc} filter={filter} onContext={(text, x, y) => setContextMenu({ text, x, y })} words={[...rules.split(/[,，]/).map(s => s.trim().slice(0, 200)).filter(Boolean).slice(0, 12), ...extraHighlights, ...(filter?.query ? [filter.query] : []), ...(!regex && query && query.length <= 2048 ? query.split('*').map(part => part.trim()).filter(Boolean) : [])].filter(word => !suppressedHighlights.some(excluded => sameWord(excluded, word)))} sensitive={sensitive} bookmarks={bookmarks} jump={jump} onSelect={line => { setSelectedLine(line); setSideTab('marks'); setBottomOpen(true); }} onError={setError} /> : <div className="welcome">
+        {doc?.documentKind === 'pcap' ? <CaptureViewer key={doc.id} visible={session.active && !telnetPage} doc={doc} loadError={!doc.ready ? error : undefined} /> : doc?.documentKind === 'sqlite' ? <SqliteViewer key={doc.id} doc={doc} /> : doc && reliableDbSlotSize(doc.name) ? <InlineReliableDbViewer key={doc.id} doc={doc} /> : doc ? <LogView visible={session.active && !telnetPage} selectedLine={selectedLine} onBottomChange={bottom => { atBottomRef.current = bottom; }} key={doc.id} rowHeight={logLineHeight(font.size)} doc={doc} filter={filter} onContext={(text, x, y) => setContextMenu({ text, x, y })} words={[...rules.split(/[,，]/).map(s => s.trim().slice(0, 200)).filter(Boolean).slice(0, 12), ...extraHighlights, ...(filter?.query ? [filter.query] : []), ...(!regex && query && query.length <= 2048 ? query.split('*').map(part => part.trim()).filter(Boolean) : [])].filter(word => !suppressedHighlights.some(excluded => sameWord(excluded, word)))} sensitive={sensitive} bookmarks={bookmarks} jump={jump} onSelect={line => { setSelectedLine(line); setSideTab('marks'); setBottomOpen(true); }} onError={setError} /> : <div className="welcome">
           <div className="welcome-drop">
             <span className="welcome-symbol" aria-hidden="true" />
             <h1>拖入文件或文件夹</h1>
             <p>{featureEnabled.ssh ? '也可以连接 SSH 后双击远程文件，或从下载栏选择文件。' : '也可以从下载栏选择文件。'}</p>
           </div>
-        </div>}</div>}
+        </div>}</div>
       {!captureMode && !sqliteMode && <section className={`bottom-panel ${bottomOpen ? 'expanded' : 'collapsed'}`} aria-label="搜索结果与标注"><div className="side-tabs"><button className={sideTab === 'search' ? 'active' : ''} onClick={() => { setSideTab('search'); setBottomOpen(true); }}>搜索结果 {results ? `(${results.count})` : ''}</button><button className={sideTab === 'marks' ? 'active' : ''} onClick={() => { setSideTab('marks'); setBottomOpen(true); }}>标注 ({bookmarks.length})</button><button disabled={!results?.matches.length || exporting} title="导出当前已展示的匹配结果（含行号和日志内容，不含来源文件名），支持 TXT、CSV、JSON" onClick={() => void exportResults()}>{exporting ? '导出中…' : '导出结果'}</button><button className="panel-toggle" aria-expanded={bottomOpen} aria-label={bottomOpen ? '收起结果面板' : '展开结果面板'} onClick={() => setBottomOpen(value => !value)}>{bottomOpen ? '收起 ▾' : '展开 ▴'}</button></div>
-        {bottomOpen && <div className="bottom-content">{sideTab === 'search' ? <>{results?.files !== undefined && <small className="batch-summary">已搜索 {results.searchedFiles}/{results.files} 个匹配文件 · {results.count.toLocaleString()} 条匹配</small>}{results?.capped && <p className="hint side-hint">仅展示前 10000 条匹配</p>}{!!results?.truncatedLines && <p className="hint side-hint">{results.truncatedLines} 个超长行仅搜索前 1MB</p>}<div className="inline"><button disabled={!results?.matches.length || openingState} title={shortcuts.previous} onClick={() => void navigateResult(-1)}>上一个</button><span>{results?.matches.length ? Math.max(0, resultIndex + 1) : 0} / {results?.matches.length || 0}</span><button disabled={!results?.matches.length || openingState} title={shortcuts.next} onClick={() => void navigateResult(1)}>下一个</button></div><SearchRows onCopy={() => setMessage('已复制搜索结果日志')} onError={setError} searching={searching} rowHeight={resultLineHeight(font.size)} results={results} onJump={match => { setResultIndex(results?.matches.indexOf(match) ?? -1); void jumpResult(match); }} /></> : <><div className="mark-form"><small>{selectedLine === null ? '点击日志行号选择要标注的行' : `标注第 ${selectedLine + 1} 行`}</small><input placeholder="添加备注…" value={note} onChange={e => setNote(e.target.value)} /><div className="inline"><input type="color" aria-label="标注颜色" value={color} onChange={e => setColor(e.target.value)} /><button className="primary" disabled={selectedLine === null || !doc?.ready} onClick={() => void run(saveMark)}>保存标注</button></div></div><div className="result-list">{bookmarks.map(mark => <div className="bookmark" key={mark.line}><button className="result" style={{ borderLeft: `3px solid ${mark.color}` }} onClick={() => goOriginal(mark.line)}><small>第 {mark.line + 1} 行</small><span>{mark.note}</span></button><button title="删除标注" onClick={() => void run(async () => { if (!doc) return; const updated = bookmarks.filter(b => b.line !== mark.line); await api.saveBookmarks(doc.bookmarkKey, updated); setBookmarks(updated); })}>×</button></div>)}</div></>}
+        {bottomOpen && <div className="bottom-content">{sideTab === 'search' ? <>{results?.files !== undefined && <small className="batch-summary">已搜索 {results.searchedFiles}/{results.files} 个匹配文件 · {results.count.toLocaleString()} 条匹配</small>}{results?.capped && <p className="hint side-hint">仅展示前 10000 条匹配</p>}{!!results?.truncatedLines && <p className="hint side-hint">{results.truncatedLines} 个超长行仅搜索前 1MB</p>}<div className="inline"><button disabled={!results?.matches.length || openingState} title={shortcuts.previous} onClick={() => void navigateResult(-1)}>上一个</button><span>{results?.matches.length ? Math.max(0, resultIndex + 1) : 0} / {results?.matches.length || 0}</span><button disabled={!results?.matches.length || openingState} title={shortcuts.next} onClick={() => void navigateResult(1)}>下一个</button></div><SearchRows scrollPosition={resultScrollPosition} onCopy={() => setMessage('已复制搜索结果日志')} onError={setError} searching={searching} rowHeight={resultLineHeight(font.size)} results={results} onJump={match => { setResultIndex(results?.matches.indexOf(match) ?? -1); void jumpResult(match); }} /></> : <><div className="mark-form"><small>{selectedLine === null ? '点击日志行号选择要标注的行' : `标注第 ${selectedLine + 1} 行`}</small><input placeholder="添加备注…" value={note} onChange={e => setNote(e.target.value)} /><div className="inline"><input type="color" aria-label="标注颜色" value={color} onChange={e => setColor(e.target.value)} /><button className="primary" disabled={selectedLine === null || !doc?.ready} onClick={() => void run(saveMark)}>保存标注</button></div></div><div className="result-list">{bookmarks.map(mark => <div className="bookmark" key={mark.line}><button className="result" style={{ borderLeft: `3px solid ${mark.color}` }} onClick={() => goOriginal(mark.line)}><small>第 {mark.line + 1} 行</small><span>{mark.note}</span></button><button title="删除标注" onClick={() => void run(async () => { if (!doc) return; const updated = bookmarks.filter(b => b.line !== mark.line); await api.saveBookmarks(doc.bookmarkKey, updated); setBookmarks(updated); })}>×</button></div>)}</div></>}
 </div>}
       </section>}
         </div>

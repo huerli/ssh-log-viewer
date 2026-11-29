@@ -17,7 +17,7 @@ function timestamp(time: number | null) {
 function IssueBadges({ issues }: { issues: CaptureIssue[] }) {
   return <span className="capture-issue-badges">{issues.map(issue => <span key={issue.code} className={`capture-issue ${issue.severity}`} title={issue.message}>{issue.label}</span>)}</span>;
 }
-export function CaptureViewer({ doc, loadError = '' }: { doc: Doc; loadError?: string }) {
+export function CaptureViewer({ doc, visible, loadError = '' }: { doc: Doc; visible: boolean; loadError?: string }) {
   const api = useViewer();
   const [loaded, setLoaded] = useState<{ key: string; data: CaptureResult }>();
   const [summary, setSummary] = useState<CaptureSummary>();
@@ -36,6 +36,7 @@ export function CaptureViewer({ doc, loadError = '' }: { doc: Doc; loadError?: s
   const [detailError, setDetailError] = useState('');
   const [detailTab, setDetailTab] = useState<'fields' | 'hex'>('fields');
   const viewport = useRef<HTMLDivElement>(null);
+  const scrollPosition = useRef({ top: 0, left: 0 });
   const [top, setTop] = useState(0);
   const [height, setHeight] = useState(400);
   const [jump, setJump] = useState('');
@@ -49,14 +50,23 @@ export function CaptureViewer({ doc, loadError = '' }: { doc: Doc; loadError?: s
   useLayoutEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    const observer = new ResizeObserver(entries => setHeight(entries[0].contentRect.height));
+    const observer = new ResizeObserver(entries => {
+      if (entries[0].contentRect.height > 0) setHeight(entries[0].contentRect.height);
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
+    scrollPosition.current = { top: 0, left: 0 };
     if (viewport.current) { viewport.current.scrollTop = 0; viewport.current.scrollLeft = 0; }
     setTop(0); setSelected(null); setDetail(undefined);
   }, [key]);
+  useLayoutEffect(() => {
+    if (visible && viewport.current) {
+      viewport.current.scrollTop = scrollPosition.current.top;
+      viewport.current.scrollLeft = scrollPosition.current.left;
+    }
+  }, [visible]);
   useEffect(() => {
     if (!doc.ready) return;
     let cancelled = false;
@@ -118,7 +128,11 @@ export function CaptureViewer({ doc, loadError = '' }: { doc: Doc; loadError?: s
     </form>
     {error && <p className="settings-error" role="alert">读取失败：{error}</p>}
     <div className={`capture-content${selected !== null ? ' with-detail' : ''}`}>
-      <div ref={viewport} className="capture-packets" onScroll={e => setTop(e.currentTarget.scrollTop)} aria-busy={busy || (!doc.ready && !loadError)}>
+      <div ref={viewport} className="capture-packets" onScroll={e => {
+        if (!visible || !e.currentTarget.clientHeight) return;
+        scrollPosition.current = { top: e.currentTarget.scrollTop, left: e.currentTarget.scrollLeft };
+        setTop(e.currentTarget.scrollTop);
+      }} aria-busy={busy || (!doc.ready && !loadError)}>
         <table><colgroup>{[56, 220, 94, 184, 162, 162, 70, 88].map((width, i) => <col key={i} style={{ width }} />)}<col /></colgroup>
           <thead><tr><th>编号</th><th className="capture-time-heading"><select aria-label="抓包时间格式" title="切换具体时间或相对时间，不改变包顺序" value={timeMode} onChange={e => setTimeMode(e.target.value as typeof timeMode)}><option value="local">本机时间（{captureUtcOffset(summary?.startTime ?? null)}）</option><option value="utc">UTC 时间</option><option value="relative">相对首包 / s</option></select></th><th title="与原始抓包顺序中前一个包的时间差，不随筛选改变">距上包 / ms</th><th>诊断提示</th><th>源地址</th><th>目标地址</th><th>协议</th><th>长度 / B</th><th>摘要</th></tr></thead>
           <tbody>
