@@ -233,3 +233,71 @@ if (!(window as unknown as { viewer?: unknown }).viewer) {
   (window as unknown as { viewer: unknown }).viewer = api;
   initNativeDragDropBridge();
 }
+
+export async function migrateLegacyLocalStorage(): Promise<void> {
+  const flagKey = 'legacy-electron-storage-migrated-v2';
+  try {
+    if (localStorage.getItem(flagKey)) return;
+    if (!(window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__?.core?.invoke) return;
+    const entries = await invokeBackend('legacyLocalStorage', []) as Record<string, string> | null;
+    if (entries && typeof entries === 'object') {
+      const idArrayKeys = new Set([
+        'direct-telnet-nodes',
+        'web-telnet-nodes',
+        'telnet-command-groups',
+        'ssh-command-groups',
+        'telnet-command-streams',
+        'ssh-command-streams',
+      ]);
+      const stringArrayKeys = new Set([
+        'telnet-command-devices',
+        'ssh-command-devices',
+        'telnet-map-filename-history',
+        'ssh-map-filename-history',
+        'viewer-remote-path-history',
+        'viewer-remote-path-favorites',
+      ]);
+      const isDefaultCommandGroups = (key: string, raw: string): boolean => {
+        if (key !== 'telnet-command-groups' && key !== 'ssh-command-groups') return false;
+        try {
+          const arr = JSON.parse(raw);
+          return Array.isArray(arr) && arr.length === 1 && arr[0]?.id === 'default' && arr[0]?.name === '常用';
+        } catch {
+          return false;
+        }
+      };
+      for (const [k, v] of Object.entries(entries)) {
+        if (typeof v !== 'string' || !v) continue;
+        const existing = localStorage.getItem(k);
+        if (!existing || isDefaultCommandGroups(k, existing)) {
+          localStorage.setItem(k, v);
+        } else if (idArrayKeys.has(k)) {
+          try {
+            const cur = JSON.parse(existing);
+            const leg = JSON.parse(v);
+            if (Array.isArray(cur) && Array.isArray(leg)) {
+              const seen = new Set(cur.map((item: { id?: string; name?: string }) => item?.id || item?.name));
+              const merged = [...cur, ...leg.filter((item: { id?: string; name?: string }) => !seen.has(item?.id || item?.name))];
+              localStorage.setItem(k, JSON.stringify(merged));
+            }
+          } catch {
+            // Keep existing value if malformed
+          }
+        } else if (stringArrayKeys.has(k)) {
+          try {
+            const cur = JSON.parse(existing);
+            const leg = JSON.parse(v);
+            if (Array.isArray(cur) && Array.isArray(leg)) {
+              localStorage.setItem(k, JSON.stringify([...new Set([...cur, ...leg])]));
+            }
+          } catch {
+            // Keep existing value if malformed
+          }
+        }
+      }
+    }
+    localStorage.setItem(flagKey, '1');
+  } catch {
+    // Never block app startup if legacy storage is unavailable
+  }
+}

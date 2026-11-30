@@ -1,4 +1,4 @@
-import './tauriBridge';
+import { migrateLegacyLocalStorage } from './tauriBridge';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
@@ -1390,4 +1390,6 @@ function ClipboardFeedback() {
   return <div className={copied ? 'clipboard-feedback visible' : 'clipboard-feedback'} aria-live="polite">{copied ? '已复制' : ''}</div>;
 }
 
-createRoot(document.getElementById('root')!).render(<><Workspace /><ClipboardFeedback /></>);
+void migrateLegacyLocalStorage().finally(() => {
+  createRoot(document.getElementById('root')!).render(<><Workspace /><ClipboardFeedback /></>);
+});

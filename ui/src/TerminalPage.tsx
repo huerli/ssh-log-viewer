@@ -99,11 +99,12 @@ export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpe
       } finally {
         if (pending && deviceSearchVersion.current === version) setDeviceSearching(false);
       }
-    }, 350);
+    }, 220);
     return () => { pending = false; clearTimeout(timer); };
   }, [deviceQuery, webAddress, webUser, webMode, isSsh]);
   const [telnetToken, setTelnetToken] = useState(seed?.token || '');
   const [webLoginStatus, setWebLoginStatus] = useState('');
+  const [settingsError, setSettingsError] = useState('');
   const [directNodes, setDirectNodes] = useState<DirectNode[]>(readDirectNodes);
   const [directNodeId, setDirectNodeId] = useState('');
   const [directNodeName, setDirectNodeName] = useState(seed?.name || '');
@@ -393,12 +394,15 @@ export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpe
         {webNodes.map(node => <option key={node.id} value={node.id}>Web 端连接 · {node.name} · {node.address}</option>)}
       </optgroup>
     </select>{webMode && <><label>设备/车号<input aria-label="设备号或车号" value={deviceQuery || device} onChange={e => { deviceSearchVersion.current++; setDevice(''); setDeviceName(''); setDeviceQuery(e.target.value); setDeviceMatches([]); setDeviceSearchOpen(false); }} placeholder="输入设备号或车号关键词" /></label>{deviceSearchOpen && <div className="device-search-results" role="listbox" aria-label="设备搜索结果">{deviceSearching ? <small>搜索中…</small> : deviceSearchError ? <small>{deviceSearchError}</small> : deviceMatches.length ? deviceMatches.map(item => <button role="option" aria-selected={device === item.number} key={item.number} title={`车号：${item.name || '未知'} · 设备号：${item.number}`} onClick={() => { deviceSearchVersion.current++; setDevice(item.number); setDeviceName(item.name); setDeviceQuery(''); setDeviceSearchOpen(false); setDeviceSearching(false); }}><i className={`device-status-dot ${item.online ? 'online' : 'offline'}`} aria-label={item.online ? '在线' : '离线'} />{`${item.name || '未知车号'} · ${item.number}`}</button>) : <small>没有匹配的设备</small>}</div>}</>}<div className="telnet-connection-actions"><button onClick={() => setConnectionSettings(true)}>⚙ 设置</button><button ref={connectButton} className="primary" disabled={busy} onClick={() => void connectTelnet()}>连接</button><button onClick={() => { connectionVersion.current++; void api.telnetClose(); connectedRef.current = false; setConnected(false); setStatus('已断开'); }}>断开</button><button onClick={() => terminal.current?.clear()}>清屏</button><label><input type="checkbox" checked={echo} onChange={e => { setEcho(e.target.checked); echoRef.current = e.target.checked; }} />本地回显</label></div></div></section>, connectionSlot)}
-    {!isSsh && connectionSettings && <div className="settings-backdrop" style={{ zIndex: 115 }} onClick={() => setConnectionSettings(false)}><form className="directory-settings telnet-connection-settings" role="dialog" aria-label="Telnet 连接设置" onClick={e => e.stopPropagation()} onSubmit={async e => {
+    {!isSsh && connectionSettings && <div className="settings-backdrop" style={{ zIndex: 115 }} onClick={() => { setSettingsError(''); setConnectionSettings(false); }}><form className="directory-settings telnet-connection-settings" role="dialog" aria-label="Telnet 连接设置" onClick={e => e.stopPropagation()} onSubmit={async e => {
       e.preventDefault();
+      setSettingsError('');
       if (webMode) {
+        const cleanAddress = webAddress.trim().split(/[?#]/)[0].replace(/\/+$/, '');
         const id = webNodeId || crypto.randomUUID();
-        const node = { id, name: webNodeName.trim() || webAddress.trim(), address: webAddress.trim(), username: webUser.trim(), rememberPassword };
-        try { await api.webTelnetPassword(webAddress, webUser, webPassword, rememberPassword); } catch (error) { setStatus(String(error)); return; }
+        const node = { id, name: webNodeName.trim() || cleanAddress, address: cleanAddress, username: webUser.trim(), rememberPassword };
+        try { await api.webTelnetPassword(cleanAddress, webUser, webPassword, rememberPassword); } catch (error) { const msg = String(error); setSettingsError(msg); setStatus(msg); return; }
+        setWebAddress(cleanAddress);
         saveWebNodes([...webNodes.filter(item => item.id !== id), node]); setWebNodeId(id); setWebNodeName(node.name);
       } else {
         if (!host.trim() || !Number.isInteger(port) || port < 1 || port > 65535) return;
@@ -408,17 +412,18 @@ export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpe
         setDirectNodeId(id); setDirectNodeName(node.name); setHost(node.host);
       }
       setConnectionSettings(false);
-    }}><div className="panel-title">Telnet 设置<button type="button" aria-label="关闭设置" onClick={() => setConnectionSettings(false)}>×</button></div>
-      <label>连接方式<select value={webMode ? 'web' : 'direct'} onChange={e => setWebMode(e.target.value === 'web')}><option value="direct">本地直连</option><option value="web">Web 端连接</option></select></label>
+    }}><div className="panel-title">Telnet 设置<button type="button" aria-label="关闭设置" onClick={() => { setSettingsError(''); setConnectionSettings(false); }}>×</button></div>
+      <label>连接方式<select value={webMode ? 'web' : 'direct'} onChange={e => { setSettingsError(''); setWebMode(e.target.value === 'web'); }}><option value="direct">本地直连</option><option value="web">Web 端连接</option></select></label>
       {webMode ? <>
-        <label>登录节点<select aria-label="Web 登录节点" value={webNodeId} onChange={e => selectWebNode(e.target.value)}><option value="">＋ 新建节点</option>{webNodes.map(node => <option key={node.id} value={node.id}>{node.name} · {node.address}</option>)}</select></label>
+        <label>登录节点<select aria-label="Web 登录节点" value={webNodeId} onChange={e => { setSettingsError(''); selectWebNode(e.target.value); }}><option value="">＋ 新建节点</option>{webNodes.map(node => <option key={node.id} value={node.id}>{node.name} · {node.address}</option>)}</select></label>
         <label>名称<input value={webNodeName} placeholder="选填，默认使用服务地址" onChange={e => setWebNodeName(e.target.value)} /></label>
-        <label>服务地址<input required aria-label="Web 服务地址" value={webAddress} placeholder="http://服务器:端口" onChange={e => setWebAddress(e.target.value)} /></label>
+        <label>服务地址<input required aria-label="Web 服务地址" value={webAddress} placeholder="http://服务器:端口" onChange={e => { setSettingsError(''); setWebAddress(e.target.value); }} /></label>
         <label>用户名<input required value={webUser} onChange={e => setWebUser(e.target.value)} /></label>
         <label>密码<input type="password" autoComplete="off" value={webPassword} placeholder="留空使用已保存密码" onChange={e => setWebPassword(e.target.value)} /></label><label className="web-remember-password"><input type="checkbox" checked={rememberPassword} onChange={e => setRememberPassword(e.target.checked)} />记住密码</label>
         <details><summary>高级选项</summary><label>专用令牌（通常无需填写）<input type="password" value={telnetToken} onChange={e => setTelnetToken(e.target.value)} /></label></details>
       </> : <><label>直连配置<select aria-label="直连配置" value={directNodeId} onChange={e => selectDirectNode(e.target.value)}><option value="">＋ 新建直连</option>{directNodes.map(node => <option key={node.id} value={node.id}>{node.name} · {node.host}:{node.port}</option>)}</select></label><label>名称<input aria-label="直连名称" value={directNodeName} placeholder="选填，默认使用主机和端口" onChange={e => setDirectNodeName(e.target.value)} /></label><label>主机<input required value={host} onChange={e => setHost(e.target.value)} /></label><label>端口<input required type="number" min={1} max={65535} value={port} onChange={e => setPort(Number(e.target.value))} /></label></>}
-      <div className="inline"><button className="primary">保存</button><button type="button" onClick={() => setConnectionSettings(false)}>取消</button>{!webMode && <button type="button" onClick={() => selectDirectNode('')}>新增直连</button>}{!webMode && directNodeId && <button type="button" onClick={() => { const next = directNodes.filter(node => node.id !== directNodeId); saveDirectNodes(next); selectDirectNode(next[0]?.id || ''); }}>删除直连</button>}{webMode && webNodeId && <button type="button" onClick={() => { saveWebNodes(webNodes.filter(node => node.id !== webNodeId)); selectWebNode(''); }}>删除节点</button>}</div>
+      {settingsError && <p className="error" role="alert">{settingsError}</p>}
+      <div className="inline"><button className="primary">保存</button><button type="button" onClick={() => { setSettingsError(''); setConnectionSettings(false); }}>取消</button>{!webMode && <button type="button" onClick={() => selectDirectNode('')}>新增直连</button>}{!webMode && directNodeId && <button type="button" onClick={() => { const next = directNodes.filter(node => node.id !== directNodeId); saveDirectNodes(next); selectDirectNode(next[0]?.id || ''); }}>删除直连</button>}{webMode && webNodeId && <button type="button" onClick={() => { saveWebNodes(webNodes.filter(node => node.id !== webNodeId)); selectWebNode(''); }}>删除节点</button>}</div>
     </form></div>}
     {settingsSlot && createPortal(<><button onClick={() => setLogSettings(true)}>日志设置…</button><button onClick={async () => { try { const file = await (isSsh ? api.sshTerminalSaveOutput() : api.telnetSaveOutput()); if (file) setLogApplied('已保存：' + file); } catch (error) { setLogApplied(String(error)); } }}>保存输出…</button>{logApplied && <small role="status">{logApplied}</small>}</>, settingsSlot)}
     {logSettings && <div className="settings-backdrop" style={{ zIndex: 120 }} onClick={() => setLogSettings(false)}><section className="directory-settings" role="dialog" aria-label={label + " 日志设置"} onClick={e => e.stopPropagation()}><div className="panel-title">日志设置<button aria-label="关闭日志设置" onClick={() => setLogSettings(false)}>×</button></div><label>日志类型<select value={logMode} onChange={e => setLogMode(e.target.value)}><option value="none">不记录</option><option value="printable">记录可打印输出</option><option value="all">记录所有输出（含控制序列）</option></select></label><label>写入方式<select value={append ? 'append' : 'overwrite'} onChange={e => setAppend(e.target.value === 'append')}><option value="append">追加日志文件</option><option value="overwrite">覆盖日志文件</option></select></label><button className="primary" onClick={async () => { try { const file = await recording(logMode, append); setLogFile(file || ''); setLogApplied(logMode === 'none' ? '已停止记录' : file ? '已应用日志设置' : '已应用，收到可记录的输出后创建日志'); } catch (error) { setLogApplied(String(error)); } }}>应用</button>{logFile && <><span title={logFile}>记录中：{logFile}</span><button onClick={async () => { try { await recording('none', true); setLogMode('none'); setLogFile(''); setLogApplied('已停止记录'); } catch (error) { setLogApplied(String(error)); } }}>停止记录</button></>}{logApplied && <p role="status">{logApplied}</p>}<p className="hint">自动保存到下载目录 {protocol}/日期/{isSsh ? '连接名称与主机' : '车号、设备号或直连名称与地址'}/，收到可记录的输出后为当前会话创建日志，清屏不影响记录。覆盖仅清空当前会话日志。</p></section></div>}

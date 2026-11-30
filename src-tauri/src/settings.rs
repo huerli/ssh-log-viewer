@@ -320,13 +320,78 @@ impl CredentialStore {
         }))
     }
 
+    fn save_entries(&self, entries: &HashMap<String, Value>) -> Result<(), String> {
+        fs::create_dir_all(&self.directory).map_err(|e| format!("无法创建凭据目录: {e}"))?;
+        let tmp = self.file.with_extension("json.tmp");
+        let content =
+            serde_json::to_string(entries).map_err(|e| format!("序列化凭据失败: {e}"))?;
+        fs::write(&tmp, content).map_err(|e| format!("写入凭据失败: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
+        fs::rename(&tmp, &self.file).map_err(|e| format!("保存凭据失败: {e}"))?;
+        Ok(())
+    }
+
+    pub fn migrate_legacy_credentials(&self, legacy_file: &Path) -> usize {
+        if self.file.exists() || !legacy_file.is_file() {
+            return 0;
+        }
+        let Ok(text) = fs::read_to_string(legacy_file) else {
+            return 0;
+        };
+        let Ok(raw_entries) = serde_json::from_str::<HashMap<String, Value>>(&text) else {
+            return 0;
+        };
+        let mut migrated = HashMap::new();
+        for (id, entry) in raw_entries {
+            let mode = entry.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+            if mode == "system" {
+                let ct_b64 = entry
+                    .get("ciphertext")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if let Ok(raw) = B64.decode(ct_b64) {
+                    if let Some(plain) = decrypt_electron_safe_storage(&raw) {
+                        if let Ok(reencrypted) = self.encrypt_value(&plain) {
+                            migrated.insert(id, reencrypted);
+                        }
+                    }
+                }
+            }
+        }
+        let count = migrated.len();
+        if count > 0 {
+            let _ = self.save_entries(&migrated);
+        }
+        count
+    }
+
     pub async fn get(&self, id: &str) -> Result<String, String> {
         let _guard = self.lock.lock().await;
-        let entries = self.load_entries()?;
-        let Some(entry) = entries.get(id) else {
+        let mut entries = self.load_entries()?;
+        let Some(entry) = entries.get(id).cloned() else {
             return Ok(String::new());
         };
         let mode = entry.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+        if mode == "system" {
+            let ct_b64 = entry
+                .get("ciphertext")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let raw = B64
+                .decode(ct_b64)
+                .map_err(|_| "已保存密码无法解密，请重新输入并保存")?;
+            let plain = decrypt_electron_safe_storage(&raw)
+                .ok_or_else(|| "已保存密码无法解密，请重新输入并保存".to_string())?;
+            if let Ok(upgraded) = self.encrypt_value(&plain) {
+                entries.insert(id.to_string(), upgraded);
+                let _ = self.save_entries(&entries);
+            }
+            return Ok(plain);
+        }
         if mode != "local" {
             return Err("已保存密码无法解密，请重新输入并保存".to_string());
         }
@@ -360,7 +425,6 @@ impl CredentialStore {
 
     pub async fn set(&self, id: &str, password: Option<&str>) -> Result<(), String> {
         let _guard = self.lock.lock().await;
-        fs::create_dir_all(&self.directory).map_err(|e| format!("无法创建凭据目录: {e}"))?;
         let mut entries = self.load_entries()?;
         match password {
             None => {
@@ -370,18 +434,180 @@ impl CredentialStore {
                 entries.insert(id.to_string(), self.encrypt_value(pw)?);
             }
         }
-        let tmp = self.file.with_extension("json.tmp");
-        let content =
-            serde_json::to_string(&entries).map_err(|e| format!("序列化凭据失败: {e}"))?;
-        fs::write(&tmp, content).map_err(|e| format!("写入凭据失败: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        }
-        fs::rename(&tmp, &self.file).map_err(|e| format!("保存凭据失败: {e}"))?;
-        Ok(())
+        self.save_entries(&entries)
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn decrypt_chromium_aes128_cbc(ciphertext: &[u8], password: &[u8], iterations: u32) -> Option<String> {
+    use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
+
+    if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+        return None;
+    }
+    let mut key = [0u8; 16];
+    pbkdf2::pbkdf2::<hmac::Hmac<sha1::Sha1>>(password, b"saltysalt", iterations, &mut key).ok()?;
+    let iv = [0x20u8; 16];
+    let mut buf = ciphertext.to_vec();
+    let plain = Aes128CbcDec::new(&key.into(), &iv.into())
+        .decrypt_padded_mut::<Pkcs7>(&mut buf)
+        .ok()?;
+    String::from_utf8(plain.to_vec()).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_safe_storage_secrets() -> &'static Vec<String> {
+    use std::process::Command;
+    use std::sync::OnceLock;
+    static SECRETS: OnceLock<Vec<String>> = OnceLock::new();
+    SECRETS.get_or_init(|| {
+        let mut out = Vec::new();
+        let mut tool_paths: Vec<PathBuf> = vec![PathBuf::from("secret-tool")];
+        if let Some(home) = dirs::home_dir() {
+            let local = home.join(".local/bin/secret-tool");
+            if local.is_file() {
+                tool_paths.push(local);
+            }
+        }
+        let tool = tool_paths
+            .into_iter()
+            .find(|p| {
+                Command::new(p)
+                    .arg("--help")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok()
+            });
+        let Some(tool) = tool else {
+            return out;
+        };
+        for app in ["ssh-log-viewer", "SSH Log Viewer", "chromium", "chrome"] {
+            if let Ok(res) = Command::new(&tool)
+                .args([
+                    "lookup",
+                    "xdg:schema",
+                    "chrome_libsecret_os_crypt_password_v2",
+                    "application",
+                    app,
+                ])
+                .output()
+            {
+                if res.status.success() {
+                    let s = String::from_utf8_lossy(&res.stdout)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string();
+                    if !s.is_empty() && !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn decrypt_electron_safe_storage(raw: &[u8]) -> Option<String> {
+    if let Some(ct) = raw.strip_prefix(b"v11") {
+        for secret in linux_safe_storage_secrets() {
+            if let Some(plain) = decrypt_chromium_aes128_cbc(ct, secret.as_bytes(), 1) {
+                return Some(plain);
+            }
+        }
+        return None;
+    }
+    if let Some(ct) = raw.strip_prefix(b"v10") {
+        return decrypt_chromium_aes128_cbc(ct, b"peanuts", 1);
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn macos_safe_storage_secrets() -> &'static Vec<String> {
+    use std::process::Command;
+    use std::sync::OnceLock;
+    static SECRETS: OnceLock<Vec<String>> = OnceLock::new();
+    SECRETS.get_or_init(|| {
+        let mut out = Vec::new();
+        for service in [
+            "ssh-log-viewer Safe Storage",
+            "SSH Log Viewer Safe Storage",
+            "Chromium Safe Storage",
+            "Chrome Safe Storage",
+        ] {
+            if let Ok(res) = Command::new("/usr/bin/security")
+                .args(["find-generic-password", "-w", "-s", service])
+                .output()
+            {
+                if res.status.success() {
+                    let s = String::from_utf8_lossy(&res.stdout)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string();
+                    if !s.is_empty() && !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn decrypt_electron_safe_storage(raw: &[u8]) -> Option<String> {
+    let ct = raw.strip_prefix(b"v10")?;
+    for secret in macos_safe_storage_secrets() {
+        if let Some(plain) = decrypt_chromium_aes128_cbc(ct, secret.as_bytes(), 1003) {
+            return Some(plain);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn decrypt_electron_safe_storage(raw: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+
+    if raw.is_empty() {
+        return None;
+    }
+    let mut in_buf = raw.to_vec();
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: in_buf.len() as u32,
+        pbData: in_buf.as_mut_ptr(),
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            0,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 || out_blob.pbData.is_null() {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }
+        .to_vec();
+    unsafe {
+        LocalFree(out_blob.pbData as _);
+    }
+    String::from_utf8(bytes).ok()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn decrypt_electron_safe_storage(_raw: &[u8]) -> Option<String> {
+    None
 }
 
 pub fn credential_id(profile: &Value) -> String {

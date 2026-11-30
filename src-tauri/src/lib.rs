@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod legacy_storage;
 pub mod log_core;
 pub mod pcap;
 pub mod settings;
@@ -4394,6 +4395,16 @@ async fn viewer_invoke(
         return dispatch_method(state, app, session, &inner_method, inner_args).await;
     }
 
+    if method == "legacyLocalStorage" {
+        let items = legacy_storage::read_legacy_local_storage(&legacy_electron_data_dirs());
+        return Ok(json!(items));
+    }
+
+    if method == "legacyLocalStorage" {
+        let map = legacy_storage::read_legacy_local_storage(&legacy_electron_data_dirs());
+        return Ok(json!(map));
+    }
+
     if method == "sessionClose" {
         let id = arg_str(&args, 0);
         if let Some(session) = state.get_session(&id) {
@@ -4412,10 +4423,60 @@ async fn viewer_invoke(
     dispatch_method(state, app, session, &method, args).await
 }
 
+fn legacy_electron_data_dirs() -> Vec<PathBuf> {
+    let mut dirs_out = Vec::new();
+    if let Some(cfg_dir) = dirs::config_dir() {
+        dirs_out.push(cfg_dir.join("ssh-log-viewer"));
+        dirs_out.push(cfg_dir.join("SSH Log Viewer"));
+    }
+    dirs_out
+}
+
+fn migrate_legacy_electron_settings(data_dir: &Path) {
+    let target = data_dir.join("settings.json");
+    if target.exists() {
+        return;
+    }
+    for legacy_dir in legacy_electron_data_dirs() {
+        let src = legacy_dir.join("settings.json");
+        if src == target || !src.is_file() {
+            continue;
+        }
+        if std::fs::create_dir_all(data_dir).is_ok() && std::fs::copy(&src, &target).is_ok() {
+            break;
+        }
+    }
+}
+
+fn migrate_legacy_electron_credentials(data_dir: &Path, credentials: &settings::CredentialStore) {
+    if data_dir.join("credentials.json").exists() {
+        return;
+    }
+    for legacy_dir in legacy_electron_data_dirs() {
+        let src = legacy_dir.join("credentials.json");
+        if src == data_dir.join("credentials.json") || !src.is_file() {
+            continue;
+        }
+        if credentials.migrate_legacy_credentials(&src) > 0 {
+            break;
+        }
+    }
+}
+
 pub fn run() {
+    toolbox_updater::ensure_linux_desktop_icon(
+        "ssh-log-viewer",
+        "SSH Log Viewer",
+        include_bytes!("../icons/icon.png"),
+    );
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            if let (Some(win), Some(icon)) =
+                (app.get_webview_window("main"), app.default_window_icon())
+            {
+                let _ = win.set_icon(icon.clone());
+            }
             let data_dir = if let Ok(custom) = std::env::var("VIEWER_DATA_DIR") {
                 PathBuf::from(custom)
             } else {
@@ -4427,10 +4488,12 @@ pub fn run() {
                             .join("ssh-log-viewer")
                     })
             };
+            migrate_legacy_electron_settings(&data_dir);
             let state = Arc::new(
-                AppState::new(APP_VERSION.to_string(), data_dir)
+                AppState::new(APP_VERSION.to_string(), data_dir.clone())
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?,
             );
+            migrate_legacy_electron_credentials(&data_dir, &state.credentials);
             app.manage(Arc::clone(&state));
 
             // Schedule periodic auto-update checks (1.5s after launch, then every 6h)

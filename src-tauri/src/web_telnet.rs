@@ -38,18 +38,18 @@ pub fn normalize_web_address(value: &str) -> Result<String, String> {
     if !address.contains("://") {
         address = format!("http://{address}");
     }
-    let url = Url::parse(&address)
+    let mut url = Url::parse(&address)
         .map_err(|_| "Web 服务地址格式无效，请使用 http://主机:端口".to_string())?;
     let scheme = url.scheme();
     if (scheme != "http" && scheme != "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
     {
-        return Err("Web 服务地址须为 HTTP(S) 地址，不能包含账号、查询参数或片段".to_string());
+        return Err("Web 服务地址须为 HTTP(S) 地址，不能包含账号信息".to_string());
     }
+    url.set_fragment(None);
+    url.set_query(None);
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
@@ -83,11 +83,18 @@ fn unix_secs() -> u64 {
 }
 
 fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .danger_accept_invalid_certs(true)
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))
+    use std::sync::OnceLock;
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .pool_max_idle_per_host(16)
+                .danger_accept_invalid_certs(true)
+                .build()
+                .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))
+        })
+        .clone()
 }
 
 pub async fn web_login(
@@ -351,48 +358,68 @@ pub async fn search_devices(
                 }
             }
         }
-        let mut matches = Vec::with_capacity(numbers.len());
-        let mut loco_cache: HashMap<String, String> = HashMap::new();
-        for num in numbers {
-            let mut name = String::new();
-            let mut online = false;
-            if let Ok(records) =
-                fetch_terminal_devices(&client, &base, login, "deviceNumber", &num).await
-            {
-                if let Some(record) = records
-                    .iter()
-                    .find(|r| val_to_trimmed_string(r.get("deviceNumber")) == num)
+        let loco_cache: Arc<tokio::sync::Mutex<HashMap<String, String>>> =
+            Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        let results: Vec<(usize, (String, String, bool))> = futures_util::stream::iter(
+            numbers.into_iter().enumerate(),
+        )
+        .map(|(idx, num)| {
+            let client = client.clone();
+            let base = base.clone();
+            let login = login.clone();
+            let loco_cache = Arc::clone(&loco_cache);
+            async move {
+                let mut name = String::new();
+                let mut online = false;
+                if let Ok(records) =
+                    fetch_terminal_devices(&client, &base, &login, "deviceNumber", &num).await
                 {
-                    online = record
-                        .get("state")
-                        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
-                        == Some(1);
-                    name = val_to_trimmed_string(record.get("locoNumber"));
-                    if name.is_empty() {
-                        let bind_id = val_to_trimmed_string(record.get("bindId"));
-                        if !bind_id.is_empty() && bind_id.parse::<i64>().unwrap_or(0) > 0 {
-                            if let Some(cached) = loco_cache.get(&bind_id) {
-                                name = cached.clone();
-                            } else if let Ok(d) = web_get_json(
-                                &client,
-                                &base,
-                                login,
-                                &format!("/jdf/locomotive/{bind_id}"),
-                                &[],
-                                "车号详情查询",
-                            )
-                            .await
-                            {
-                                let ln = val_to_trimmed_string(d.get("locoNumber"));
-                                loco_cache.insert(bind_id, ln.clone());
-                                name = ln;
+                    if let Some(record) = records
+                        .iter()
+                        .find(|r| val_to_trimmed_string(r.get("deviceNumber")) == num)
+                    {
+                        online = record
+                            .get("state")
+                            .and_then(|v| {
+                                v.as_i64()
+                                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                            })
+                            == Some(1);
+                        name = val_to_trimmed_string(record.get("locoNumber"));
+                        if name.is_empty() {
+                            let bind_id = val_to_trimmed_string(record.get("bindId"));
+                            if !bind_id.is_empty() && bind_id.parse::<i64>().unwrap_or(0) > 0 {
+                                let cached = loco_cache.lock().await.get(&bind_id).cloned();
+                                if let Some(c) = cached {
+                                    name = c;
+                                } else if let Ok(d) = web_get_json(
+                                    &client,
+                                    &base,
+                                    &login,
+                                    &format!("/jdf/locomotive/{bind_id}"),
+                                    &[],
+                                    "车号详情查询",
+                                )
+                                .await
+                                {
+                                    let ln = val_to_trimmed_string(d.get("locoNumber"));
+                                    loco_cache.lock().await.insert(bind_id, ln.clone());
+                                    name = ln;
+                                }
                             }
                         }
                     }
                 }
+                (idx, (num, name, online))
             }
-            matches.push((num, name, online));
-        }
+        })
+        .buffer_unordered(12)
+        .collect()
+        .await;
+        let mut results = results;
+        results.sort_by_key(|(idx, _)| *idx);
+        let matches: Vec<(String, String, bool)> =
+            results.into_iter().map(|(_, item)| item).collect();
         Ok::<Vec<(String, String, bool)>, String>(matches)
     };
 
@@ -422,27 +449,51 @@ pub async fn search_devices(
                 bindings.push((bind_id, name));
             }
         }
-        let mut matches = Vec::new();
-        for (bind_id, loco_name) in bindings {
-            let records =
-                fetch_terminal_devices(&client, &base, login, "bindId", &bind_id).await?;
-            for r in records {
-                let dev_num = val_to_trimmed_string(r.get("deviceNumber"));
-                if dev_num.is_empty() {
-                    continue;
-                }
-                let online = r
-                    .get("state")
-                    .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
-                    == Some(1);
-                let name = if !loco_name.is_empty() {
-                    loco_name.clone()
-                } else {
-                    val_to_trimmed_string(r.get("locoNumber"))
-                };
-                matches.push((dev_num, name, online));
-            }
+        let fetched: Vec<Result<(usize, Vec<(String, String, bool)>), String>> =
+            futures_util::stream::iter(bindings.into_iter().take(50).enumerate())
+                .map(|(idx, (bind_id, loco_name))| {
+                    let client = client.clone();
+                    let base = base.clone();
+                    let login = login.clone();
+                    async move {
+                        let records =
+                            fetch_terminal_devices(&client, &base, &login, "bindId", &bind_id)
+                                .await?;
+                        let mut list = Vec::new();
+                        for r in records {
+                            let dev_num = val_to_trimmed_string(r.get("deviceNumber"));
+                            if dev_num.is_empty() {
+                                continue;
+                            }
+                            let online = r
+                                .get("state")
+                                .and_then(|v| {
+                                    v.as_i64()
+                                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                                })
+                                == Some(1);
+                            let name = if !loco_name.is_empty() {
+                                loco_name.clone()
+                            } else {
+                                val_to_trimmed_string(r.get("locoNumber"))
+                            };
+                            list.push((dev_num, name, online));
+                        }
+                        Ok((idx, list))
+                    }
+                })
+                .buffer_unordered(12)
+                .collect()
+                .await;
+        let mut ordered = Vec::new();
+        for item in fetched {
+            ordered.push(item?);
         }
+        ordered.sort_by_key(|(idx, _)| *idx);
+        let matches: Vec<(String, String, bool)> = ordered
+            .into_iter()
+            .flat_map(|(_, list)| list)
+            .collect();
         Ok::<Vec<(String, String, bool)>, String>(matches)
     };
 

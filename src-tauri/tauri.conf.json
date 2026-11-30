@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "SSH Log Viewer v0.0.47",
+        "title": "SSH Log Viewer",
         "width": 1440,
         "height": 940,
         "minWidth": 1000,
