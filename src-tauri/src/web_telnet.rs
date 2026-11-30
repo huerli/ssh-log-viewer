@@ -14,7 +14,13 @@ use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use url::Url;
 
-const WEB_PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDVYssUsJygcfeDVNpiEzRToyK+Vif2Re/xvYDuJqOyS0GGewWYNNgQDpDHNTs5C+jU4Aqz7spWILEE/pe8Wic1Gb6IDphcYY7Jk+GV3eQb+fthBHZnnVh26v2i9SV6nG7Hkeplv9kzbGEzbNa2v5A/PuxZr2tMWEt1exuYHhmW+wIDAQAB\n-----END PUBLIC KEY-----";
+const WEB_PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDVYssUsJygcfeDVNpiEzRToyK+
+Vif2Re/xvYDuJqOyS0GGewWYNNgQDpDHNTs5C+jU4Aqz7spWILEE/pe8Wic1Gb6I
+DphcYY7Jk+GV3eQb+fthBHZnnVh26v2i9SV6nG7Hkeplv9kzbGEzbNa2v5A/PuxZ
+r2tMWEt1exuYHhmW+wIDAQAB
+-----END PUBLIC KEY-----
+";
 
 #[derive(Debug, Clone)]
 pub struct WebLoginSession {
@@ -490,6 +496,7 @@ pub async fn search_devices(
 // --- Socket.IO v4 WebSocket client for Web Telnet ---
 
 struct ActiveWebTelnet {
+    public_key: RsaPublicKey,
     id: u64,
     connected: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<String>,
@@ -500,18 +507,14 @@ pub struct WebTelnetClient {
     active: Arc<Mutex<Option<ActiveWebTelnet>>>,
     seq: AtomicU64,
     emit: TelnetEmitFn,
-    public_key: RsaPublicKey,
 }
 
 impl WebTelnetClient {
     pub fn new(emit: TelnetEmitFn) -> Self {
-        let public_key = RsaPublicKey::from_public_key_pem(WEB_PUBLIC_KEY_PEM)
-            .expect("built-in Web Telnet RSA public key must be valid");
         Self {
             active: Arc::new(Mutex::new(None)),
             seq: AtomicU64::new(1),
             emit,
-            public_key,
         }
     }
 
@@ -537,7 +540,7 @@ impl WebTelnetClient {
             return Err("Web Telnet 单次输入最多 117 字节".to_string());
         }
         let mut rng = rand::thread_rng();
-        let encrypted = self
+        let encrypted = conn
             .public_key
             .encrypt(&mut rng, Pkcs1v15Encrypt, raw)
             .map_err(|e| format!("Web Telnet 加密失败: {e}"))?;
@@ -555,6 +558,8 @@ impl WebTelnetClient {
         if device.is_empty() || token.is_empty() {
             return Err("设备编号和 TELNET token 不能为空".to_string());
         }
+        let public_key = RsaPublicKey::from_public_key_pem(WEB_PUBLIC_KEY_PEM)
+            .map_err(|e| format!("Web Telnet 公钥解析失败: {e}"))?;
         self.close();
 
         let ws_base = if let Some(rest) = base.strip_prefix("https://") {
@@ -740,6 +745,7 @@ impl WebTelnetClient {
         });
 
         *self.active.lock().unwrap() = Some(ActiveWebTelnet {
+            public_key,
             id,
             connected,
             tx,
