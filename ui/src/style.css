@@ -507,12 +507,13 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 .device-status-dot.online { background: #16a34a; }
 
 /* Application preferences */
-.app-settings{width:min(860px,94vw);max-height:90vh;overflow:auto;padding:0;border-radius:16px}
-.app-settings .settings-heading{padding:24px 28px;margin:0;border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--panel);z-index:1}
+.directory-settings{max-height:90vh;overflow:auto}
+.app-settings{width:min(860px,94vw);max-height:90vh;display:flex;flex-direction:column;overflow:hidden;padding:0;border-radius:16px}
+.app-settings .settings-heading{flex:0 0 auto;padding:24px 28px;margin:0;border-bottom:1px solid var(--border);background:var(--panel)}
 .settings-heading strong{display:block;font-size:20px;line-height:1.4}
 .settings-heading small{display:block;font-size:12px;font-weight:400;color:var(--muted);margin-top:5px}
 .settings-heading>button{width:32px;height:32px;padding:0;font-size:20px}
-.settings-groups{padding:24px 28px;display:grid;gap:28px}
+.settings-groups{flex:1 1 auto;min-height:0;overflow-y:auto;padding:24px 28px;display:grid;gap:28px;align-content:start}
 .settings-section{min-width:0}
 .settings-section>h2{display:flex;align-items:center;gap:12px;margin:0 0 14px;font-size:15px;font-weight:650;color:var(--text)}
 .settings-section>h2::after{content:"";flex:1;height:1px;background:var(--border)}
@@ -533,9 +534,8 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 .terminal-settings-slot button{min-height:38px;text-align:left;padding:9px 12px;border-radius:8px}
 .settings-storage{grid-column:1 / -1}
 .settings-card .hint{margin:14px 0 0;font-size:11px}
-.settings-footer{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 28px;border-top:1px solid var(--border);color:var(--muted);font-size:12px}
+.settings-footer{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 28px;border-top:1px solid var(--border);background:var(--panel);color:var(--muted);font-size:12px}
 .settings-footer button{min-width:86px}
-.directory-settings{max-height:90vh;overflow:auto}
 @media(max-width:680px){.settings-groups{padding:16px;gap:24px}.settings-grid{grid-template-columns:1fr;gap:12px}.settings-storage{grid-column:auto}.app-settings .settings-heading,.settings-footer{padding:16px}.settings-card{padding:16px}}
 .settings-shortcuts{grid-column:1 / -1;display:grid;grid-template-columns:1fr 1fr;column-gap:20px}
 .settings-shortcuts h3,.settings-shortcuts>p,.settings-shortcuts>small{grid-column:1 / -1}

@@ -4466,13 +4466,11 @@ fn migrate_legacy_electron_credentials(data_dir: &Path, credentials: &settings::
 #[cfg(target_os = "linux")]
 fn configure_linux_webkit() {
     // Prevent WebKitGTK 2.42+ on Linux/NVIDIA from crashing WebKitWebProcess
-    // (DMABUF / accelerated compositing), which leaves the window stuck on the
-    // solid `#101721` background color.
+    // in the DMABUF renderer, which leaves the window stuck on the solid
+    // `#101721` background color. Do NOT set WEBKIT_DISABLE_COMPOSITING_MODE=1,
+    // as disabling compositing causes scroll-blit ghosting/overlap artifacts.
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
-    if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
     }
 }
 
