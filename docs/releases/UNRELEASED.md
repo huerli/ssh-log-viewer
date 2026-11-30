@@ -8,7 +8,7 @@
 
 ## 问题修复
 
-- （待补充）
+- 修复 Linux（尤其是 NVIDIA 显卡 + WebKitGTK 2.42+ 环境）下浏览或滚动日志时渲染进程 `WebKitWebProcess` 崩溃导致窗口卡死为纯深蓝黑屏（`#101721`）的问题：启动时默认禁用 WebKitGTK DMABUF 渲染器与硬件合成模式（尊重用户自定义环境变量），并监听 `web-process-terminated` 信号在渲染进程异常退出时自动重载恢复界面。
 
 ## 升级与使用说明
 

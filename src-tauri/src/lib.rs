@@ -4463,7 +4463,60 @@ fn migrate_legacy_electron_credentials(data_dir: &Path, credentials: &settings::
     }
 }
 
+#[cfg(target_os = "linux")]
+fn configure_linux_webkit() {
+    // Prevent WebKitGTK 2.42+ on Linux/NVIDIA from crashing WebKitWebProcess
+    // (DMABUF / accelerated compositing), which leaves the window stuck on the
+    // solid `#101721` background color.
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+    if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn attach_linux_webkit_recovery(win: &tauri::WebviewWindow) {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::time::Instant;
+    use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
+
+    let _ = win.with_webview(|webview| {
+        let crashes: RefCell<VecDeque<Instant>> = RefCell::new(VecDeque::new());
+        webview
+            .inner()
+            .connect_web_process_terminated(move |view, reason| {
+                if matches!(reason, WebProcessTerminationReason::TerminatedByApi) {
+                    return;
+                }
+                let now = Instant::now();
+                let mut recent = crashes.borrow_mut();
+                while recent
+                    .front()
+                    .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(30))
+                {
+                    recent.pop_front();
+                }
+                if recent.len() >= 3 {
+                    eprintln!(
+                        "[ssh-log-viewer] WebKitWebProcess terminated ({reason:?}) repeatedly; skipping auto-reload"
+                    );
+                    return;
+                }
+                recent.push_back(now);
+                eprintln!(
+                    "[ssh-log-viewer] WebKitWebProcess terminated ({reason:?}); reloading webview"
+                );
+                view.reload();
+            });
+    });
+}
+
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    configure_linux_webkit();
     toolbox_updater::ensure_linux_desktop_icon(
         "ssh-log-viewer",
         "SSH Log Viewer",
@@ -4472,10 +4525,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            if let (Some(win), Some(icon)) =
-                (app.get_webview_window("main"), app.default_window_icon())
-            {
-                let _ = win.set_icon(icon.clone());
+            if let Some(win) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = win.set_icon(icon.clone());
+                }
+                #[cfg(target_os = "linux")]
+                attach_linux_webkit_recovery(&win);
             }
             let data_dir = if let Ok(custom) = std::env::var("VIEWER_DATA_DIR") {
                 PathBuf::from(custom)
