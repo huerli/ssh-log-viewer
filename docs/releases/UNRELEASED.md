@@ -8,7 +8,7 @@
 
 ## 问题修复
 
-- 修复 Linux 下启用 `WEBKIT_DISABLE_COMPOSITING_MODE=1` 导致设置弹窗滚动时出现灰色残影与文字重叠重绘伪影的问题：仅保留 `WEBKIT_DISABLE_DMABUF_RENDERER=1`（保留 WebKitGTK 正常合成模式），并将设置弹窗改为顶部/底部固定、中间独立滚动的 Flex 布局。
+- （待补充）
 
 ## 升级与使用说明
 
