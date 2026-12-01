@@ -25,13 +25,26 @@ export type UpdateState = {
   status: 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready' | 'installing' | 'error';
   currentVersion: string; latestVersion?: string; name?: string; notes?: string; notesHtml?: string; publishedAt?: string;
   releaseUrl?: string; assetName?: string; size?: number; downloadedBytes?: number; progress?: number;
+  phase?: string; speedBps?: number; chunksDone?: number; chunksTotal?: number; concurrency?: number;
+  resumed?: boolean; retrying?: boolean; attempt?: number; maxAttempts?: number; retryReason?: string; cached?: boolean;
   installerPath?: string; error?: string; checkedAt?: string; supported: boolean; isPackaged: boolean;
   platform: string; arch: string; autoCheck: boolean;
+};
+export type ToolboxUpdaterDialogInstance = {
+  dialog: HTMLDialogElement;
+  open: (options?: { forceCheck?: boolean; skipCheck?: boolean }) => void;
+  close: () => boolean;
+  check: () => Promise<void>;
+  applyExternalState: (state: UpdateState) => void;
+  destroy: () => void;
 };
 export type ViewerEvent = { sessionId?: string; update?: UpdateState; paths?: string[]; result?: SearchResult; type: string; id?: string; requestId?: string; bytes?: number; size?: number; count?: number; kind?: string; state?: string; error?: string; destination?: string; file?: string; fileIndex?: number; files?: number; completedFiles?: number; failedFiles?: number; phase?: string; currentBytes?: number; currentSize?: number; source?: string; message?: string } & Partial<Doc>;
 declare global {
   const __APP_VERSION__: string;
   interface Window {
+    ToolboxUpdaterDialog?: {
+      create: (options: Record<string, unknown>) => ToolboxUpdaterDialogInstance;
+    };
     viewer: {
       chooseCapture(): Promise<string | null>;
       captureRead(id: string, options?: { offset?: number; limit?: number; protocol?: string; query?: string; issue?: string }): Promise<CaptureResult>;

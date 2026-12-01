@@ -613,34 +613,29 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 .ssh-terminal-toolbar { flex-shrink: 0; gap: 8px; padding: 6px 12px 0; }
 .ssh-terminal-toolbar > span { flex: 1; overflow-wrap: anywhere; }
 
-/* Software update status and installer handoff. */
-.update-dialog { width: min(620px, 92vw); }
-.update-version { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); }
-.update-version strong { color: var(--text); }
-.update-status { margin: 0; font-weight: 600; }
- .update-dialog{display:flex;flex-direction:column;max-height:calc(100dvh - 32px);overflow:hidden;gap:12px}
-.update-dialog > :not(.update-release-notes){flex-shrink:0}
-.update-release-notes{display:flex;flex-direction:column;gap:8px;min-height:0;flex:1 1 auto;overflow:hidden}
-.release-notes-content{min-height:0;max-height:45vh;overflow:auto;overflow-wrap:anywhere;font-family:inherit;font-size:13px;line-height:1.7;padding:14px 18px;background:var(--log);border:1px solid var(--border);border-radius:8px}
-.release-notes-content p{margin:8px 0;white-space:pre-wrap}
-.release-notes-heading,.release-notes-content :is(h2,h3,h4,h5,h6){font-weight:650;font-size:14px;margin:18px 0 8px;color:var(--text)}
-.release-notes-heading.level-1,.release-notes-content h1{font-size:17px}
-.release-notes-content > :first-child{margin-top:0}
-.release-notes-content :is(ul,ol){padding-left:22px;margin:8px 0 12px}
-.release-notes-content li{margin:5px 0}
-.release-notes-content code{font-family:"DejaVu Sans Mono",Consolas,monospace;font-size:.92em;background:var(--tint);border-radius:4px;padding:1px 4px}
-.release-notes-content pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;padding:10px;background:var(--tint);border-radius:6px}
-.release-notes-content pre code{padding:0;background:transparent}
-@media(max-height:650px){.update-dialog{gap:6px;padding:12px}.update-dialog .panel-title{margin-bottom:0}.release-notes-content{padding:10px 12px}}
-.update-download-progress { display: grid; gap: 6px; }
-.update-download-progress progress { width: 100%; accent-color: var(--accent); }
-.update-actions { flex-wrap: wrap; gap: 8px; }
+/* Unified software update dialog theme token mapping */
+dialog.tbu-dialog {
+  --tbu-bg: var(--panel);
+  --tbu-surface: var(--log);
+  --tbu-surface-alt: var(--control);
+  --tbu-border: var(--border);
+  --tbu-border-strong: var(--border);
+  --tbu-text: var(--text);
+  --tbu-muted: var(--muted);
+  --tbu-accent: var(--accent);
+  --tbu-accent-hover: var(--accent-hover);
+  --tbu-accent-fg: var(--accent-text);
+  --tbu-accent-soft: var(--tint);
+  --tbu-ok: var(--success);
+  --tbu-warn: var(--warning);
+  --tbu-danger: var(--danger);
+  --tbu-danger-bg: var(--danger-bg);
+}
 .update-auto-check { display: flex !important; align-items: center; gap: 8px; font-size: 12px; }
 .update-auto-check input[type=checkbox] { flex: 0 0 16px; width: 16px; height: 16px; }
 #update-settings-slot { display: grid; gap: 14px; }
 #update-settings-slot .update-card-status { font-size: 12px; margin: 0; color: var(--muted); }
 #update-settings-slot > button { min-height: 38px; border-radius: 8px; text-align: left; }
-.update-source-hint { border-left: 2px solid var(--border); padding-left: 10px; }
 
 .single-command-dialog > label { display: grid; gap: 6px; font-size: 12px; }
 .single-command-dialog > small, .command-groups-dialog > small { color: var(--muted); line-height: 1.6; }
