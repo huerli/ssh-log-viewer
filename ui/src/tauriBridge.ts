@@ -1,3 +1,4 @@
+import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
 import type { ViewerEvent } from './types';
 
 type TauriGlobal = {
@@ -71,23 +72,81 @@ async function performPaste(): Promise<void> {
   }
 }
 
-const recentDroppedPaths = new Map<string, string>();
-let lastDroppedPaths: string[] = [];
+type NativeFileDropTarget = {
+  canDrop?(): boolean;
+  onHover?(hovered: boolean): void;
+  onDrop(paths: string[]): void;
+};
+
+type NativeDragPayload = {
+  position: { x: number; y: number };
+  paths?: string[];
+};
+
+const nativeFileDropTargets = new WeakMap<Element, RefObject<NativeFileDropTarget | null>>();
+let hoveredDropTarget: RefObject<NativeFileDropTarget | null> | undefined;
+const usingWebView2 = navigator.userAgent.includes('Windows NT');
+const absoluteNativePath = usingWebView2 ? /^(?:[a-z]:[\\/]|[\\/]{2})/i : /^\//;
+
+function setHoveredDropTarget(target?: RefObject<NativeFileDropTarget | null>): void {
+  if (hoveredDropTarget === target) return;
+  hoveredDropTarget?.current?.onHover?.(false);
+  hoveredDropTarget = target;
+  hoveredDropTarget?.current?.onHover?.(true);
+}
+
+function nativeDropTargetAt(position: NativeDragPayload['position']) {
+  // Wry reports WebView2 client pixels and GTK/AppKit logical coordinates.
+  const scale = usingWebView2 ? window.devicePixelRatio : 1;
+  let element = document.elementFromPoint(position.x / scale, position.y / scale);
+  while (element) {
+    const target = nativeFileDropTargets.get(element);
+    if (target) return target.current && target.current.canDrop?.() !== false ? target : undefined;
+    element = element.parentElement;
+  }
+}
+
+export function useNativeFileDrop<T extends HTMLElement>(target: NativeFileDropTarget | null, elementRef?: RefObject<T | null>) {
+  const targetRef = useRef(target);
+  useLayoutEffect(() => { targetRef.current = target; });
+  return useCallback((element: T | null) => {
+    if (elementRef) elementRef.current = element;
+    if (!element) return;
+    nativeFileDropTargets.set(element, targetRef);
+    return () => {
+      nativeFileDropTargets.delete(element);
+      if (elementRef) elementRef.current = null;
+      if (hoveredDropTarget === targetRef) setHoveredDropTarget();
+    };
+  }, [elementRef]);
+}
+
+function hasNativeFilePaths(paths: string[] | undefined): paths is string[] {
+  return Boolean(paths?.length && paths.every(path => absoluteNativePath.test(path)));
+}
 
 function initNativeDragDropBridge(): void {
   const tauri = (window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__;
   if (!tauri?.event?.listen) return;
-  void tauri.event.listen<{ paths?: string[] }>('tauri://drag-drop', (event) => {
-    const paths = event.payload?.paths;
-    if (!Array.isArray(paths)) return;
-    lastDroppedPaths = paths;
-    recentDroppedPaths.clear();
-    for (const fullPath of paths) {
-      const normalized = fullPath.replace(/\\/g, '/');
-      const base = normalized.split('/').pop() || fullPath;
-      recentDroppedPaths.set(base, fullPath);
-    }
-  });
+  let draggingFiles = false;
+  function endDrag() {
+    draggingFiles = false;
+    setHoveredDropTarget();
+  }
+  void Promise.all([
+    tauri.event.listen<NativeDragPayload>('tauri://drag-enter', ({ payload }) => {
+      draggingFiles = hasNativeFilePaths(payload.paths);
+      setHoveredDropTarget(draggingFiles ? nativeDropTargetAt(payload.position) : undefined);
+    }),
+    tauri.event.listen<NativeDragPayload>('tauri://drag-over', ({ payload }) => {
+      if (draggingFiles) setHoveredDropTarget(nativeDropTargetAt(payload.position));
+    }),
+    tauri.event.listen<NativeDragPayload>('tauri://drag-drop', ({ payload }) => {
+      endDrag();
+      if (hasNativeFilePaths(payload.paths)) nativeDropTargetAt(payload.position)?.current?.onDrop(payload.paths);
+    }),
+    tauri.event.listen('tauri://drag-leave', endDrag),
+  ]).catch(console.error);
 }
 
 const METHODS = [
@@ -187,20 +246,6 @@ if (!(window as unknown as { viewer?: unknown }).viewer) {
       api[name] = (...args: unknown[]) => invokeBackend(name, args);
     }
   }
-
-  api.getPathForFile = (file: File): string => {
-    const withPath = file as File & { path?: string };
-    if (typeof withPath?.path === 'string' && withPath.path) {
-      return withPath.path;
-    }
-    if (file?.name && recentDroppedPaths.has(file.name)) {
-      return recentDroppedPaths.get(file.name) || '';
-    }
-    if (lastDroppedPaths.length === 1) {
-      return lastDroppedPaths[0];
-    }
-    return '';
-  };
 
   api.onEvent = (callback: (event: ViewerEvent) => void): (() => void) => {
     let active = true;

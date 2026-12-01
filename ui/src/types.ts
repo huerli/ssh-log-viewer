@@ -40,7 +40,6 @@ declare global {
       sessionClose(id: string): Promise<void>;
       upload(directory: string, files?: string[], overwrite?: boolean): Promise<{ paths: string[]; completedFiles: number; failedFiles: number; errors: string[]; cancelled?: boolean } | null>;
       exportJsonConfig(filename: string, content: string): Promise<{ path: string } | null>;
-      getPathForFile(file: File): string;
       updateState(): Promise<UpdateState>;
       checkForUpdates(): Promise<UpdateState>;
       downloadUpdate(): Promise<UpdateState>;

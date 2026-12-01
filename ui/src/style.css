@@ -156,6 +156,8 @@ small,.hint{color:var(--muted)}
 .file-list{flex:1;overflow:auto;margin-top:8px;min-height:70px}
 .file-browser .file-list{min-height:50px;contain:size}
 .file-entry{display:flex;align-items:center;gap:7px;width:100%;text-align:left;border:0;background:transparent;padding:8px 6px;border-radius:4px;font-size:12px}
+.upload-drop-zone .file-entry{transition:none}
+.upload-drop-zone .file-entry:is(:hover,:active):not(:disabled){transform:none;box-shadow:none}
 .file-entry>span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 .file-entry small{font-size:10px;flex-shrink:0}
 .file-entry.selected{background:var(--selected)}

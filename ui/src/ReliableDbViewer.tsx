@@ -4,6 +4,7 @@ import { businessNames, bytesHex, formatReliableDbTime, hex, parseReliableDb, re
 import { decodeReliableBody, describeReliableTail } from '../shared/reliable-db-body.mjs';
 import { alarmTypes, wholeRecordTypes, transportTypes, enumDescription, recordTypeDescription } from '../shared/reliable-db-enums.mjs';
 import { useViewer } from './session-context';
+import { useNativeFileDrop } from './tauriBridge';
 import type { Doc } from './types';
 
 type DbSource = { name: string; bytes: Uint8Array };
@@ -39,6 +40,8 @@ export function ReliableDbViewer({ onClose, initialSource, embedded = false }: {
   const [error, setError] = useState('');
   const token = useRef(0);
   const input = useRef<HTMLInputElement>(null);
+  // Keep the DB viewer's DOM file drop separate from the surrounding log drop zone.
+  const dropRef = useNativeFileDrop<HTMLElement>(null);
   async function load(file: File) {
     const current = ++token.current;
     setError('');
@@ -69,7 +72,7 @@ export function ReliableDbViewer({ onClose, initialSource, embedded = false }: {
   const detail = parsed.records.find(r => r.offset === selected);
   const bodyDetail = useMemo(() => detail ? decodeReliableBody(detail.type, detail.body, little, portable) : undefined, [detail, little, portable]);
   const tailDetail = useMemo(() => describeReliableTail(bodyDetail?.remaining, little), [bodyDetail, little]);
-  return <div className={embedded ? "reliable-inline" : "settings-backdrop"}><section className="reliable-db" role={embedded ? "region" : "dialog"} aria-modal={embedded ? undefined : true} aria-label="可靠传输 DB 查看器" onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }} onDrop={e => { e.preventDefault(); const file = e.dataTransfer.files[0]; if (file) void load(file); }}>
+  return <div className={embedded ? "reliable-inline" : "settings-backdrop"}><section ref={dropRef} className="reliable-db" role={embedded ? "region" : "dialog"} aria-modal={embedded ? undefined : true} aria-label="可靠传输 DB 查看器" onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }} onDrop={e => { e.preventDefault(); const file = e.dataTransfer.files[0]; if (file) void load(file); }}>
     <div className="panel-title">可靠传输 DB 查看器{!embedded && <button aria-label="关闭可靠传输查看器" onClick={onClose}>×</button>}</div>
     <div className="reliable-controls">{!embedded && <button className="primary" onClick={() => input.current?.click()}>打开 DB 文件</button>}<input hidden ref={input} type="file" aria-label="可靠传输 DB 文件" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void load(file); }} />
       <label>槽位<select aria-label="DB 槽位大小" value={slot} onChange={e => { setSlot(Number(e.target.value)); setSelected(undefined); }}><option value={128}>128 B（告警 / 事件 / 防溜动作）</option><option value={256}>256 B（全程记录）</option></select></label>

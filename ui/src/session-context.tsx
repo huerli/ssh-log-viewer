@@ -8,7 +8,6 @@ export function useViewer() {
   const { id } = useSession();
   return React.useMemo(() => new Proxy({} as Window['viewer'], { get(_target, key: keyof Window['viewer']) {
     const target = window.viewer;
-    if (key === 'getPathForFile') return target.getPathForFile;
     if (key === 'onEvent') return (callback: Parameters<typeof target.onEvent>[0]) => target.onEvent(event => { if (!event.sessionId || event.sessionId === id) callback(event); });
     return (...args: unknown[]) => target.sessionInvoke(id, String(key), args);
   } }), [id]);

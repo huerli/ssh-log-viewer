@@ -1,5 +1,5 @@
-import { migrateLegacyLocalStorage } from './tauriBridge';
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { migrateLegacyLocalStorage, useNativeFileDrop } from './tauriBridge';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import type { Bookmark, Doc, Entry, Profile, Row, SearchResult, ViewerEvent, LogFilter, Match, JumpProfile, LocalListing } from './types';
@@ -203,8 +203,50 @@ function SidebarDivider({ side, panelId, collapsed, onToggle }: {
   />;
 }
 
-type DownloadNode = { folders: Map<string, DownloadNode>; path?: string; files: { name: string; path: string }[] };
-function DownloadedFiles({ panelId, paths, autoExpandPaths, roots, selected, disabled, onOpen, onRefresh, onError, onOpenFolder }: { panelId: string; paths: string[]; autoExpandPaths: string[]; roots: string[]; selected?: string; disabled: boolean; onOpen: (file: string) => void; onRefresh: () => void; onError: (error: string) => void; onOpenFolder: (path: string) => void }) {
+const fileRowHeight = 33;
+const fileOverscan = 8;
+
+function FileEntryRows({ entries, directory, selected, onSelect, onOpen }: {
+  entries: Entry[];
+  directory: string;
+  selected: string;
+  onSelect(entry: Entry, path: string): void;
+  onOpen(entry: Entry, path: string): void;
+}) {
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ first: 0, count: 32 });
+  useLayoutEffect(() => {
+    const rows = rowsRef.current!;
+    const viewport = rows.parentElement!;
+    function measure() {
+      const height = viewport.clientHeight;
+      if (!height) return;
+      const first = Math.max(0, Math.floor((viewport.scrollTop - rows.offsetTop) / fileRowHeight) - fileOverscan);
+      const count = Math.ceil(height / fileRowHeight) + fileOverscan * 2 + 1;
+      setView(previous => previous.first === first && previous.count === count ? previous : { first, count });
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    viewport.addEventListener('scroll', measure, { passive: true });
+    return () => { observer.disconnect(); viewport.removeEventListener('scroll', measure); };
+  }, []);
+  const start = Math.min(view.first, Math.max(0, entries.length - view.count));
+  return <div ref={rowsRef} style={{ height: entries.length * fileRowHeight, paddingTop: start * fileRowHeight }}>
+    {entries.slice(start, start + view.count).map(entry => {
+      const path = join(directory, entry.name);
+      return <button key={entry.name} className={`file-entry${selected === path ? ' selected' : ''}`}
+        style={{ height: fileRowHeight }} title={`${entry.name}\n${new Date(entry.mtime * 1000).toLocaleString()}`}
+        onClick={() => onSelect(entry, path)} onDoubleClick={() => onOpen(entry, path)}>
+        <span className={entry.directory ? 'folder' : 'file'}>{entry.directory ? '▸' : '≡'}</span>
+        <span>{entry.name}</span><small>{entry.directory ? '' : size(entry.size)}</small>
+      </button>;
+    })}
+  </div>;
+}
+
+type DownloadNode = { folders: Map<string, DownloadNode>; path: string; files: { name: string; path: string }[] };
+function DownloadedFiles({ panelId, paths, autoExpandPaths, directories, selected, disabled, onOpen, onRefresh, onError, onOpenFolder }: { panelId: string; paths: string[]; autoExpandPaths: string[]; directories: { download: string; extract: string }; selected?: string; disabled: boolean; onOpen: (file: string) => void; onRefresh: () => void; onError: (error: string) => void; onOpenFolder: (path: string) => void }) {
   const api = useViewer();
   const [menu, setMenu] = useState<{ path: string; folder: boolean; x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -234,23 +276,42 @@ function DownloadedFiles({ panelId, paths, autoExpandPaths, roots, selected, dis
       return next;
     });
   }, [autoExpandPaths]);
-  const tree: DownloadNode = { folders: new Map(), files: [] };
-  for (const file of paths) {
-    const normalized = file.replace(/\\/g, '/');
-    const root = roots.map(root => root.replace(/\\/g, '/').replace(/\/$/, '')).find(root => normalized.startsWith(root + '/'));
-    const relative = root ? normalized.slice(root.length + 1) : normalized.replace(/^\//, '');
-    if (filter && !relative.toLowerCase().includes(filter.toLowerCase())) continue;
-    const parts = relative.split('/');
-    let node = tree;
-    for (let index = 0; index < parts.length - 1; index++) {
-      const part = parts[index];
-      if (!node.folders.has(part)) node.folders.set(part, { folders: new Map(), files: [], path: root ? `${root}/${parts.slice(0, index + 1).join('/')}` : `/${parts.slice(0, index + 1).join('/')}` });
-      node = node.folders.get(part)!;
+  const tree = useMemo(() => {
+    const tree: DownloadNode = { path: '', folders: new Map(), files: [] };
+    const roots = [directories.download, directories.extract].map(root => root.replace(/\\/g, '/').replace(/\/$/, ''));
+    for (const file of paths) {
+      const normalized = file.replace(/\\/g, '/');
+      const root = roots.find(root => normalized.startsWith(root + '/'));
+      const relative = root ? normalized.slice(root.length + 1) : normalized.replace(/^\//, '');
+      if (filter && !relative.toLowerCase().includes(filter.toLowerCase())) continue;
+      const parts = relative.split('/');
+      let node = tree;
+      for (let index = 0; index < parts.length - 1; index++) {
+        const part = parts[index];
+        if (!node.folders.has(part)) node.folders.set(part, { folders: new Map(), files: [], path: root ? `${root}/${parts.slice(0, index + 1).join('/')}` : `/${parts.slice(0, index + 1).join('/')}` });
+        node = node.folders.get(part)!;
+      }
+      node.files.push({ name: parts[parts.length - 1], path: file });
     }
-    node.files.push({ name: parts[parts.length - 1], path: file });
-  }
+    return tree;
+  }, [paths, directories, filter]);
   function render(node: DownloadNode): React.ReactNode {
-    return <>{[...node.folders].map(([name, child]) => <details key={name} open={!!filter || expanded.has(child.path || '')} onToggle={e => { const isOpen = e.currentTarget.open; setExpanded(previous => { const next = new Set(previous); if (isOpen) next.add(child.path || ''); else next.delete(child.path || ''); return next; }); }}><summary title={name} onContextMenu={e => { if (child.path) showMenu(e, child.path, true); }}>{name}</summary><div className="download-tree-children">{render(child)}</div></details>)}{node.files.map(file => <button key={file.path} className={`download-tree-file ${selected === file.path ? 'active' : ''}`} title={file.path} disabled={disabled} onContextMenu={e => showMenu(e, file.path, false)} onClick={() => onOpen(file.path)}><span>≡</span><span>{file.name}</span></button>)}</>;
+    return <>{[...node.folders].map(([name, child]) => {
+      const path = child.path;
+      const open = Boolean(filter) || expanded.has(path);
+      return <details key={name} open={open} onToggle={event => {
+        const isOpen = event.currentTarget.open;
+        setExpanded(previous => {
+          if (previous.has(path) === isOpen) return previous;
+          const next = new Set(previous);
+          if (isOpen) next.add(path); else next.delete(path);
+          return next;
+        });
+      }}>
+        <summary title={name} onContextMenu={event => showMenu(event, path, true)}>{name}</summary>
+        {open && <div className="download-tree-children">{render(child)}</div>}
+      </details>;
+    })}{node.files.map(file => <button key={file.path} className={`download-tree-file ${selected === file.path ? 'active' : ''}`} title={file.path} disabled={disabled} onContextMenu={e => showMenu(e, file.path, false)} onClick={() => onOpen(file.path)}><span>≡</span><span>{file.name}</span></button>)}</>;
   }
   return <aside id={panelId} className="downloads-panel" aria-label="已下载文件"><div className="panel-title">已下载文件 <span>{paths.length}</span><button aria-label="刷新已下载文件" onClick={onRefresh}>↻</button></div><input aria-label="筛选已下载文件" placeholder="筛选文件名或文件夹…" value={filter} onChange={e => setFilter(e.target.value)} /><div className="download-tree">{render(tree)}{!tree.folders.size && !tree.files.length && <p className="hint">{paths.length ? '没有匹配的文件' : '暂无已下载文件'}</p>}</div>{menu && <div ref={menuRef} className="text-context-menu" role="menu" aria-label="已下载文件操作" style={{ left: Math.max(4, Math.min(menu.x, window.innerWidth - 244)), top: Math.max(4, Math.min(menu.y, window.innerHeight - 110)) }}>
     <button role="menuitem" autoFocus onClick={() => { const folder = menu.folder ? menu.path : parentFolder(menu.path); setMenu(null); void api.openFolder(folder).catch(error => onError(String(error))); }}>在资源管理器中打开</button>
@@ -784,21 +845,19 @@ function App({ seed, theme, setTheme, restoreTheme }: {
     if (result.kind === 'file') { if (session.beforeConnect({ kind: 'log', path: result.path })) return; await open(() => api.openLocalFile(result.path)); }
     else { setSearchScope('folder'); setMessage(`本地文件夹 · ${result.listing.entries.filter(entry => !entry.directory).length} 个文件`); }
   }
-  async function dropLocal(event: React.DragEvent<HTMLDivElement>) {
-    event.preventDefault();
-    setDraggingLog(false);
+  async function dropLocal(paths: string[]) {
     if (opening.current || dropOpening.current) return;
-    const files = Array.from(event.dataTransfer.files);
-    if (!files.length) return;
-    if (files.length !== 1) { setError('请每次拖入一个文件或文件夹'); return; }
+    if (paths.length !== 1) { setError('请每次拖入一个文件或文件夹'); return; }
     dropOpening.current = true;
-    try {
-      const path = api.getPathForFile(files[0]);
-      if (!path) throw new Error('无法获取本地路径，请从文件管理器拖入文件或文件夹');
-      await selectLocal(path);
-    } catch (error) { fail(error); }
+    try { await selectLocal(paths[0]); }
+    catch (error) { fail(error); }
     finally { dropOpening.current = false; }
   }
+  const logDropRef = useNativeFileDrop<HTMLDivElement>({
+    canDrop: () => session.active && !telnetPage && !opening.current && !dropOpening.current,
+    onHover: setDraggingLog,
+    onDrop: paths => void dropLocal(paths),
+  });
   const directoryRef = useRef(directory);
   directoryRef.current = directory;
   const [uploading, setUploading] = useState(false);
@@ -831,16 +890,11 @@ function App({ seed, theme, setTheme, restoreTheme }: {
       }
     } finally { uploadLock.current = false; setUploading(false); }
   }
-  async function dropUploadFiles(event: React.DragEvent<HTMLDivElement>) {
-    event.preventDefault(); setDraggingUpload(false);
-    const files = Array.from(event.dataTransfer.files);
-    if (!files.length) return;
-    await run(async () => {
-      const paths = files.map(file => api.getPathForFile(file));
-      if (paths.some(path => !path)) throw new Error('无法获取本地路径，请从文件管理器拖入文件');
-      await uploadLocalFiles(paths);
-    });
-  }
+  const fileListDropRef = useNativeFileDrop({
+    canDrop: () => featureEnabled.ssh && !localMode && !!connection && !connecting && !disconnecting && !uploadLock.current && task?.state !== 'running',
+    onHover: setDraggingUpload,
+    onDrop: paths => void run(() => uploadLocalFiles(paths)),
+  }, fileListRef);
   async function browseLocal(path?: string) {
     const response = path ? await api.listLocal(path) : await api.chooseLocalFolder();
     if (!response) return;
@@ -1091,19 +1145,28 @@ function App({ seed, theme, setTheme, restoreTheme }: {
     setFilePattern(`${prefix}${date}.*`); setFilenameFromSelection(false); setSelectionListPattern(''); setSelectedFile('');
     setSearchScope(localMode ? 'folder' : connection ? 'remote' : 'current'); setError('');
   }
-  let visibleEntries = browseEntries;
-  let patternError = '';
-  if (activePattern) {
-    try { const matcher = filenamePattern(activePattern); visibleEntries = browseEntries.filter(entry => entry.directory || matcher.test(entry.name)); }
-    catch (e) { patternError = e instanceof Error ? e.message : String(e); }
-  }
+  const { visibleEntries, patternError, matchedFileCount, matchedArchiveCount } = useMemo(() => {
+    let visibleEntries = browseEntries;
+    let patternError = '';
+    if (activePattern) {
+      try {
+        const matcher = filenamePattern(activePattern);
+        visibleEntries = browseEntries.filter(entry => entry.directory || matcher.test(entry.name));
+      } catch (error) { patternError = error instanceof Error ? error.message : String(error); }
+    }
+    let matchedFileCount = 0, matchedArchiveCount = 0;
+    for (const entry of visibleEntries) {
+      if (entry.directory) continue;
+      matchedFileCount++;
+      if (/\.(gz|zip|tgz|tar)$/i.test(entry.name)) matchedArchiveCount++;
+    }
+    return { visibleEntries, patternError, matchedFileCount, matchedArchiveCount };
+  }, [browseEntries, activePattern]);
   async function connectSsh(target: Profile) {
     if (sshConnectLock.current || disconnecting) return;
     if (!featureEnabled.ssh) return; if (!target.host.trim() || !target.username.trim() || (target.auth === 'password' && !target.password && !target.hasPassword) || (target.auth === 'key' && !target.keyPath)) { setConnectionSettings(true); setError('请在连接设置中补全主机、用户名和认证信息。'); return; } if (target.jump?.enabled && (target.jump.auth === 'password' || !target.jump.auth) && !target.jump.password && !target.jump.hasPassword) { setJumpSettings(true); setError('请在“跳板机密码”中输入登录密码，再保存并使用。连接设置中的密码用于目标机器。'); return; } if (session.beforeConnect({ kind: 'ssh', profile: target })) return; session.title(`SSH · ${target.name || target.host}`); lastSshProfile.current = target; sshConnectLock.current = true; setConnecting(true); searchToken.current = ''; setFiltering(false); setSearching(false); setFilter(null); setContextMenu(null); setDoc(null); docRef.current = null; setConnection(''); try { const c = await api.connect(target); setConnection(c.name); setConnectionSettings(false); await saveCurrentProfile(target); setProfile(p => ({ ...p, password: p.rememberPassword ? p.password : '', passphrase: '', jump: p.jump ? { ...p.jump, password: p.jump.rememberPassword ? p.jump.password : '', passphrase: '' } : undefined })); await list(defaultLogDirectory); await showTerminal('ssh'); } finally { sshConnectLock.current = false; setConnecting(false); }
   }
-  const matchedFileCount = visibleEntries.filter(entry => !entry.directory).length;
-  const matchedArchiveCount = visibleEntries.filter(entry => !entry.directory && /\.(gz|zip|tgz|tar)$/i.test(entry.name)).length;
-  const selectedEntry = browseEntries.find(entry => join(browseDirectory, entry.name) === selectedFile);
+  const selectedEntry = useMemo(() => selectedFile ? browseEntries.find(entry => join(browseDirectory, entry.name) === selectedFile) : undefined, [browseEntries, browseDirectory, selectedFile]);
   const canExtractSelection = Boolean(selectedEntry && !selectedEntry.directory && /\.(gz|zip|tgz|tar)$/i.test(selectedEntry.name));
   const leftPanelId = slotId(session.id, 'left-panel');
   const rightPanelId = slotId(session.id, 'downloads-panel');
@@ -1129,13 +1192,17 @@ function App({ seed, theme, setTheme, restoreTheme }: {
         {activePattern && <small className="pattern-hint">{patternError || `匹配 ${matchedFileCount} 个文件 · 搜索覆盖匹配日志及 .gz · 支持日期/关键词片段`}</small>}
         {localMode && canBrowse && <div className="batch-actions"><button disabled={!!patternError || !matchedArchiveCount || task?.state === 'running'} onClick={() => void extractLocalMatches()}>解压匹配文件（{matchedArchiveCount}）</button></div>}
         {!localMode && activePattern && <div className="batch-actions"><button disabled={!connection || !!patternError || !matchedFileCount || task?.state === 'running'} onClick={() => void transferMatches(false)}>全部下载</button><button disabled={!connection || !!patternError || !matchedFileCount || task?.state === 'running'} onClick={() => void transferMatches(true)}>全部下载并解压</button></div>}
-        <div ref={fileListRef} className={`file-list upload-drop-zone${draggingUpload ? ' dragging' : ''}`} aria-label="文件列表上传区域"
-          onScroll={event => { if (event.currentTarget.clientHeight) fileListScrollTop.current = event.currentTarget.scrollTop; }}
-          onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); const allowed = !localMode && !!connection && !uploading && task?.state !== 'running'; event.dataTransfer.dropEffect = allowed ? 'copy' : 'none'; setDraggingUpload(allowed); } }}
-          onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDraggingUpload(false); }}
-          onDrop={event => void dropUploadFiles(event)}>
+        <div ref={fileListDropRef} className={`file-list upload-drop-zone${draggingUpload ? ' dragging' : ''}`} aria-label="文件列表上传区域"
+          onScroll={event => { if (event.currentTarget.clientHeight) fileListScrollTop.current = event.currentTarget.scrollTop; }}>
           {draggingUpload && <div className="upload-drop-hint">松开以上传到<br /><strong>{directory}</strong></div>}
-          {canBrowse && <button className="file-entry" disabled={localMode && browseDirectory === localListing?.root} onClick={() => void run(() => browse(join(browseDirectory, '..')))}>↰ 上级目录</button>}{visibleEntries.map(entry => <button key={entry.name} className={`file-entry ${selectedFile === join(browseDirectory, entry.name) ? 'selected' : ''}`} title={`${entry.name}\n${new Date(entry.mtime * 1000).toLocaleString()}`} onClick={() => { setSelectedFile(join(browseDirectory, entry.name)); if (!entry.directory) { setSelectionListPattern(activePattern); setFilePattern(entry.name); setFilenameFromSelection(true); } }} onDoubleClick={() => entry.directory ? void run(() => browse(join(browseDirectory, entry.name))) : void openListedFile(join(browseDirectory, entry.name))}><span className={entry.directory ? 'folder' : 'file'}>{entry.directory ? '▸' : '≡'}</span><span>{entry.name}</span><small>{entry.directory ? '' : size(entry.size)}</small></button>)}{!canBrowse && <p className="empty-inline">{localMode ? '请打开本地文件夹' : '连接后浏览远程目录'}</p>}{canBrowse && !visibleEntries.length && <p className="empty-inline">没有匹配的文件</p>}</div>
+          {canBrowse && <button className="file-entry" disabled={localMode && browseDirectory === localListing?.root} onClick={() => void run(() => browse(join(browseDirectory, '..')))}>↰ 上级目录</button>}
+          <FileEntryRows entries={visibleEntries} directory={browseDirectory} selected={selectedFile}
+            onSelect={(entry, path) => {
+              setSelectedFile(path);
+              if (!entry.directory) { setSelectionListPattern(activePattern); setFilePattern(entry.name); setFilenameFromSelection(true); }
+            }}
+            onOpen={(entry, path) => entry.directory ? void run(() => browse(path)) : void openListedFile(path)} />
+          {!canBrowse && <p className="empty-inline">{localMode ? '请打开本地文件夹' : '连接后浏览远程目录'}</p>}{canBrowse && !visibleEntries.length && <p className="empty-inline">没有匹配的文件</p>}</div>
         {task && <div className="task-card"><strong>{task.kind} · {task.state === 'running' ? '进行中' : task.state === 'done' ? '完成' : task.state === 'cancelled' ? '已取消' : '失败'}</strong>{task.files !== undefined && <small>{task.fileIndex ? `${task.fileIndex}/${task.files} · ${task.phase || ''} · ${task.file || ''}` : `共 ${task.files} 个文件`} · 成功 {task.completedFiles || 0} · 失败 {task.failedFiles || 0}</small>}{task.currentBytes !== undefined && task.state === 'running' && <small>当前文件 {size(task.currentBytes)}{task.currentSize ? ` / ${size(task.currentSize)}` : ''}</small>}<span>{size(task.bytes)}{task.size ? ` / ${size(task.size)}` : ''}</span>{task.origin && <small title={task.origin}>来源：{task.origin}</small>}{task.destination && <small>{task.destination}</small>}{task.error && <small>{task.error}</small>}{task.state !== 'running' && task.kind !== '上传' && extractedPaths.length > 0 && <select aria-label={task.kind?.includes('解压') ? '打开解压文件' : '打开已下载文件'} value="" onChange={e => e.target.value && void openLogFile(e.target.value, 'extracted', undefined, false, 'extracted')}><option value="">打开已下载/解压文件…</option>{extractedPaths.map(file => <option key={file} value={file}>{file.split('/').pop()}</option>)}</select>}{task.state === 'running' && <button onClick={() => void run(() => api.cancelTask(task.id!))}>取消任务</button>}</div>}
         <div className="file-actions"><button title="选择本地文件上传到当前远程目录，也可拖入整个文件夹" disabled={localMode || !connection || uploading || task?.state === 'running'} onClick={() => void run(() => uploadLocalFiles())}>{uploading ? '上传中…' : '上传'}</button><button disabled={!selectedFile || openingState} onClick={() => void openListedFile(selectedFile)}>查看</button><button disabled={localMode || !selectedFile} onClick={() => void run(async () => { const result = await api.download(selectedFile) as { destination: string } | null; if (result) { setExtractedPaths([result.destination]); setSearchScope('extracted'); } })}>下载</button><button disabled={task?.state === 'running' || (localMode && !selectedFile ? !!patternError || !matchedArchiveCount : !canExtractSelection)} title={localMode && !selectedFile ? '解压当前列表中所有匹配的压缩文件' : '解压选中的压缩文件'} onClick={() => void (localMode && !selectedFile ? extractLocalMatches() : extract(selectedFile))}>{localMode && !selectedFile ? '解压匹配' : '解压'}</button></div>
         </section> : null;
@@ -1212,10 +1279,7 @@ function App({ seed, theme, setTheme, restoreTheme }: {
         {filter && <div className="filter-bar"><span title={filter.query}>筛选：{filter.query} · {filter.total.toLocaleString()} 个匹配行{filter.capped ? '（仅展示前 100 万行）' : ''}</span><button onClick={clearFilter}>取消筛选</button></div>}
         {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError('')}>×</button></div>}
         {(['ssh', 'telnet'] as const).map(mode => <div key={mode} id={slotId(session.id, mode + '-display-slot')} className="shared-telnet-display" style={{ display: telnetPage && terminalMode === mode ? 'flex' : 'none' }} />)}
-        <div className={`log-drop-zone${draggingLog ? ' dragging' : ''}`} aria-label="日志查看区域" style={{ display: telnetPage ? 'none' : undefined }}
-          onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = openingState || dropOpening.current ? 'none' : 'copy'; setDraggingLog(!openingState && !dropOpening.current); } }}
-          onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDraggingLog(false); }}
-          onDrop={event => void dropLocal(event)}>
+        <div ref={logDropRef} className={`log-drop-zone${draggingLog ? ' dragging' : ''}`} aria-label="日志查看区域" style={{ display: telnetPage ? 'none' : undefined }}>
         {draggingLog && <div className="log-drop-hint">松开以打开本地文件或文件夹</div>}
         {doc?.documentKind === 'pcap' ? <CaptureViewer key={doc.id} visible={session.active && !telnetPage} doc={doc} loadError={!doc.ready ? error : undefined} /> : doc?.documentKind === 'sqlite' ? <SqliteViewer key={doc.id} doc={doc} /> : doc && reliableDbSlotSize(doc.name) ? <InlineReliableDbViewer key={doc.id} doc={doc} /> : doc ? <LogView visible={session.active && !telnetPage} selectedLine={selectedLine} onBottomChange={bottom => { atBottomRef.current = bottom; }} key={doc.id} rowHeight={logLineHeight(font.size)} doc={doc} filter={filter} onContext={(text, x, y) => setContextMenu({ text, x, y })} words={[...rules.split(/[,，]/).map(s => s.trim().slice(0, 200)).filter(Boolean).slice(0, 12), ...extraHighlights, ...(filter?.query ? [filter.query] : []), ...(!regex && query && query.length <= 2048 ? query.split('*').map(part => part.trim()).filter(Boolean) : [])].filter(word => !suppressedHighlights.some(excluded => sameWord(excluded, word)))} sensitive={sensitive} bookmarks={bookmarks} jump={jump} onSelect={line => { setSelectedLine(line); setSideTab('marks'); setBottomOpen(true); }} onError={setError} /> : <div className="welcome">
           <div className="welcome-drop">
@@ -1233,7 +1297,7 @@ function App({ seed, theme, setTheme, restoreTheme }: {
         <footer className="status-bar" role="status" title={message}>{message}</footer>
       </main>
       <SidebarDivider side="right" panelId={rightPanelId} collapsed={session.rightCollapsed} onToggle={session.toggleRight} />
-      <DownloadedFiles panelId={rightPanelId} autoExpandPaths={autoExpandPaths} paths={downloadedPaths} roots={[directories.download, directories.extract]} selected={!doc?.remote ? doc?.name : undefined} disabled={openingState} onRefresh={refreshDownloadedFiles} onError={setError} onOpenFolder={folder => void run(async () => { const result = await api.selectLocalPath(folder); setLocalListing(result.listing); setLocalPathInput(result.listing.path); setFileSource('local'); setSearchScope('folder'); setSelectedFile(''); setFilePattern(''); setFilenameFromSelection(false); setSelectionListPattern(''); setMessage(`本地文件夹 · ${result.listing.entries.filter(entry => !entry.directory).length} 个文件`); })} onOpen={file => { setExtractedPaths([file]); void openLogFile(file, 'extracted', undefined, false, 'extracted'); }} />
+      <DownloadedFiles panelId={rightPanelId} autoExpandPaths={autoExpandPaths} paths={downloadedPaths} directories={directories} selected={!doc?.remote ? doc?.name : undefined} disabled={openingState} onRefresh={refreshDownloadedFiles} onError={setError} onOpenFolder={folder => void run(async () => { const result = await api.selectLocalPath(folder); setLocalListing(result.listing); setLocalPathInput(result.listing.path); setFileSource('local'); setSearchScope('folder'); setSelectedFile(''); setFilePattern(''); setFilenameFromSelection(false); setSelectionListPattern(''); setMessage(`本地文件夹 · ${result.listing.entries.filter(entry => !entry.directory).length} 个文件`); })} onOpen={file => { setExtractedPaths([file]); void openLogFile(file, 'extracted', undefined, false, 'extracted'); }} />
 
     </div>
     {jumpSettings && <div className="settings-backdrop" onClick={() => setJumpSettings(false)}><section className="directory-settings jump-settings" role="dialog" aria-label="跳板机配置" onClick={e => e.stopPropagation()}><div className="panel-title">跳板机配置<button aria-label="关闭跳板机配置" onClick={() => setJumpSettings(false)}>×</button></div><label>已保存跳板机<select aria-label="已保存跳板机" value={profile.jumpName || ''} onChange={e => void run(() => selectJump(e.target.value))}><option value="">新建跳板机…</option>{jumpProfiles.map(item => <option key={item.name} value={item.name}>{item.name} · {item.host}:{item.port}</option>)}</select></label><label>从已有服务器导入<select aria-label="从已有服务器导入" value="" onChange={e => void run(() => importServerAsJump(e.target.value))}><option value="">选择已保存的服务器…</option>{profiles.map(item => <option key={item.name} value={item.name}>{item.name} · {item.username}@{item.host}:{item.port}</option>)}</select></label><small className="hint">填入服务器地址及认证信息，确认后点击“保存并使用”。</small><label>跳板机名称<input aria-label="跳板机名称" placeholder="例如：办公室跳板机" value={jumpConfig.name || ''} onChange={e => updateJump({ name: e.target.value })} /></label><label>跳板机主机<input aria-label="跳板机主机" value={jumpConfig.host} onChange={e => updateJump({ host: e.target.value })} /></label><label>跳板机端口<input aria-label="跳板机端口" type="number" value={jumpConfig.port} onChange={e => updateJump({ port: Number(e.target.value) })} /></label><label>跳板机用户名<input aria-label="跳板机用户名" value={jumpConfig.username} onChange={e => updateJump({ username: e.target.value })} /></label><label>跳板机认证方式<select aria-label="跳板机认证方式" value={jumpConfig.auth} onChange={e => updateJump({ auth: e.target.value })}><option value="password">密码</option><option value="key">私钥</option><option value="agent">SSH Agent</option></select></label>{jumpConfig.auth === 'password' && <><label>跳板机密码<input aria-label="跳板机密码" type="password" value={jumpConfig.password || ''} onChange={e => updateJump({ password: e.target.value })} /></label><label className="jump-enable"><input type="checkbox" aria-label="保存跳板机密码" checked={jumpConfig.rememberPassword ?? true} onChange={e => updateJump({ rememberPassword: e.target.checked })} />保存跳板机密码</label></>}{jumpConfig.auth === 'key' && <><label>跳板机私钥<div className="inline"><input aria-label="跳板机私钥" value={jumpConfig.keyPath} onChange={e => updateJump({ keyPath: e.target.value })} /><button onClick={() => void run(async () => { const file = await api.chooseKey(); if (file) updateJump({ keyPath: file }); })}>选择私钥</button></div></label><label>跳板机私钥口令<input aria-label="跳板机私钥口令" type="password" value={jumpConfig.passphrase || ''} onChange={e => updateJump({ passphrase: e.target.value })} /></label></>}<p className="hint">不勾选保存密码时，密码仅用于当前会话，重启后需重新输入。连接设置中的主机、端口、用户名和认证信息用于目标机器。已有反向隧道时，目标主机填 127.0.0.1、端口填跳板机上的监听端口。此功能连接已有隧道，目标机器仍需先建立反向隧道。</p>{error && <p className="settings-error">{error}</p>}<div className="inline"><button className="primary" onClick={() => void run(async () => { await saveJumpCurrent(); setJumpSettings(false); })}>保存并使用</button><button className="danger-button" disabled={!profile.jumpName || connecting} onClick={() => void run(deleteCurrentJump)}>删除跳板机</button><button onClick={() => setJumpSettings(false)}>关闭</button></div></section></div>}
