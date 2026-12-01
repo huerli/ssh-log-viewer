@@ -50,6 +50,17 @@ pub struct UpdateSnapshot {
     pub size: Option<u64>,
     pub downloaded_bytes: u64,
     pub progress: f64,
+    pub phase: Option<String>,
+    pub speed_bps: Option<u64>,
+    pub chunks_done: Option<u64>,
+    pub chunks_total: Option<u64>,
+    pub concurrency: Option<u64>,
+    pub resumed: bool,
+    pub retrying: bool,
+    pub attempt: Option<u64>,
+    pub max_attempts: Option<u64>,
+    pub retry_reason: Option<String>,
+    pub cached: bool,
     pub installer_path: Option<String>,
     pub error: Option<String>,
     pub checked_at: Option<String>,
@@ -72,12 +83,36 @@ impl UpdateSnapshot {
             size: None,
             downloaded_bytes: 0,
             progress: 0.0,
+            phase: None,
+            speed_bps: None,
+            chunks_done: None,
+            chunks_total: None,
+            concurrency: None,
+            resumed: false,
+            retrying: false,
+            attempt: None,
+            max_attempts: None,
+            retry_reason: None,
+            cached: false,
             installer_path: None,
             error: None,
             checked_at: None,
             supported: false,
             is_packaged: !cfg!(debug_assertions),
         }
+    }
+
+    fn clear_progress_telemetry(&mut self) {
+        self.phase = None;
+        self.speed_bps = None;
+        self.chunks_done = None;
+        self.chunks_total = None;
+        self.concurrency = None;
+        self.resumed = false;
+        self.retrying = false;
+        self.attempt = None;
+        self.max_attempts = None;
+        self.retry_reason = None;
     }
 
     pub fn to_json(&self, auto_check: bool) -> Value {
@@ -110,6 +145,33 @@ impl UpdateSnapshot {
         }
         map.insert("downloadedBytes".into(), json!(self.downloaded_bytes));
         map.insert("progress".into(), json!(self.progress));
+        if let Some(ref v) = self.phase {
+            map.insert("phase".into(), json!(v));
+        }
+        if let Some(v) = self.speed_bps {
+            map.insert("speedBps".into(), json!(v));
+        }
+        if let Some(v) = self.chunks_done {
+            map.insert("chunksDone".into(), json!(v));
+        }
+        if let Some(v) = self.chunks_total {
+            map.insert("chunksTotal".into(), json!(v));
+        }
+        if let Some(v) = self.concurrency {
+            map.insert("concurrency".into(), json!(v));
+        }
+        map.insert("resumed".into(), json!(self.resumed));
+        map.insert("retrying".into(), json!(self.retrying));
+        if let Some(v) = self.attempt {
+            map.insert("attempt".into(), json!(v));
+        }
+        if let Some(v) = self.max_attempts {
+            map.insert("maxAttempts".into(), json!(v));
+        }
+        if let Some(ref v) = self.retry_reason {
+            map.insert("retryReason".into(), json!(v));
+        }
+        map.insert("cached".into(), json!(self.cached));
         if let Some(ref v) = self.installer_path {
             map.insert("installerPath".into(), json!(v));
         }
@@ -174,6 +236,8 @@ impl UpdaterManager {
             snap.installer_path = None;
             snap.downloaded_bytes = 0;
             snap.progress = 0.0;
+            snap.cached = false;
+            snap.clear_progress_telemetry();
         }
         self.cancel_flag.store(false, Ordering::Relaxed);
         self.emit_state(app);
@@ -257,6 +321,9 @@ impl UpdaterManager {
             snap.installer_path = None;
             snap.downloaded_bytes = 0;
             snap.progress = 0.0;
+            snap.cached = false;
+            snap.clear_progress_telemetry();
+            snap.phase = Some("metadata".to_string());
             ver
         };
         self.cancel_flag.store(false, Ordering::Relaxed);
@@ -291,6 +358,16 @@ impl UpdaterManager {
                             s.size = Some(total);
                         }
                         s.progress = pct;
+                        s.phase = progress["phase"].as_str().map(String::from);
+                        s.speed_bps = progress["speed_bps"].as_u64();
+                        s.chunks_done = progress["chunks_done"].as_u64();
+                        s.chunks_total = progress["chunks_total"].as_u64();
+                        s.concurrency = progress["concurrency"].as_u64();
+                        s.resumed = progress["resumed"].as_bool().unwrap_or(false);
+                        s.retrying = progress["retrying"].as_bool().unwrap_or(false);
+                        s.attempt = progress["attempt"].as_u64();
+                        s.max_attempts = progress["max_attempts"].as_u64();
+                        s.retry_reason = progress["reason"].as_str().map(String::from);
                         s.to_json(auto_ref.load(Ordering::Relaxed))
                     };
                     let _ = app_clone.emit(
@@ -304,10 +381,12 @@ impl UpdaterManager {
 
         {
             let mut snap = self.snapshot.lock().unwrap();
+            snap.clear_progress_telemetry();
             match res {
                 Ok(Ok(info)) => {
                     snap.status = "ready".to_string();
                     snap.installer_path = info["installer_path"].as_str().map(String::from);
+                    snap.cached = info["cached"].as_bool().unwrap_or(false);
                     if let Some(sz) = info["size"].as_u64() {
                         snap.size = Some(sz);
                         snap.downloaded_bytes = sz;
