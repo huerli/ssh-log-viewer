@@ -624,12 +624,14 @@ dialog.tbu-dialog {
   --tbu-muted: var(--muted);
   --tbu-accent: var(--accent);
   --tbu-accent-hover: var(--accent-hover);
-  --tbu-accent-fg: var(--accent-text);
   --tbu-accent-soft: var(--tint);
   --tbu-ok: var(--success);
   --tbu-warn: var(--warning);
   --tbu-danger: var(--danger);
   --tbu-danger-bg: var(--danger-bg);
+}
+:root[data-theme="terracotta"] dialog.tbu-dialog {
+  --tbu-accent-fg: #0d0805;
 }
 .update-auto-check { display: flex !important; align-items: center; gap: 8px; font-size: 12px; }
 .update-auto-check input[type=checkbox] { flex: 0 0 16px; width: 16px; height: 16px; }
