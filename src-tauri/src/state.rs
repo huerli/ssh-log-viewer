@@ -32,7 +32,7 @@ pub struct ConnectionOrigin {
 #[derive(Debug, Clone)]
 pub struct DocumentFilter {
     pub token: String,
-    pub positions: Vec<(usize, u64)>,
+    pub positions: Arc<Vec<(usize, u64)>>,
 }
 
 pub struct OpenDocument {
@@ -51,7 +51,7 @@ pub struct OpenDocument {
     pub prefix_hash: String,
     pub bookmark_key: String,
     pub document_kind: Option<String>,
-    pub index: Option<LogIndex>,
+    pub index: Option<Arc<LogIndex>>,
     pub filter: Option<DocumentFilter>,
     pub sqlite_ready: bool,
     pub capture_ready: bool,

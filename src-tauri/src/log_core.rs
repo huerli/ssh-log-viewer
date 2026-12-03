@@ -2,7 +2,7 @@ use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -232,25 +232,39 @@ pub fn read_filtered_page(
     }
     let start = start.min(total.saturating_sub(1));
     let count = count.clamp(1, 500);
-    let mut f = File::open(file).map_err(|e| format!("无法打开文件: {e}"))?;
-    let mut buf = vec![0u8; 48_000];
+    let file = File::open(file).map_err(|e| format!("无法打开文件: {e}"))?;
+    // A UTF-8 character can occupy four bytes. Read at most a display line.
+    let byte_limit = DISPLAY_CHAR_LIMIT * 4;
+    let mut reader = BufReader::with_capacity(byte_limit, file);
+    let mut reader_offset = 0;
+    let mut line_buf = Vec::new();
     let mut rows = Vec::with_capacity(count);
     let end = total.min(start + count);
 
     for (pos, &(line, offset)) in positions[start..end].iter().enumerate() {
         let position = start + pos;
-        f.seek(SeekFrom::Start(offset))
-            .map_err(|e| format!("定位文件失败: {e}"))?;
-        let n = f.read(&mut buf).map_err(|e| format!("读取文件失败: {e}"))?;
-        let chunk = &buf[..n];
-        let nl = chunk.iter().position(|&b| b == b'\n');
-        let slice = match nl {
-            Some(idx) => &chunk[..idx],
-            None => chunk,
-        };
-        let text = decode_line_bytes(slice);
+        match offset.checked_sub(reader_offset) {
+            Some(skip) if skip <= reader.buffer().len() as u64 => reader.consume(skip as usize),
+            _ => {
+                reader
+                    .seek(SeekFrom::Start(offset))
+                    .map_err(|e| format!("定位文件失败: {e}"))?;
+            }
+        }
+        line_buf.clear();
+        let bytes = reader
+            .by_ref()
+            .take(byte_limit as u64)
+            .read_until(b'\n', &mut line_buf)
+            .map_err(|e| format!("读取文件失败: {e}"))?;
+        reader_offset = offset + bytes as u64;
+        let newline = line_buf.last() == Some(&b'\n');
+        if newline {
+            line_buf.pop();
+        }
+        let text = decode_line_bytes(&line_buf);
         let (display, char_trunc) = slice_chars(&text, DISPLAY_CHAR_LIMIT);
-        let display_truncated = char_trunc || (nl.is_none() && n == buf.len());
+        let display_truncated = char_trunc || (!newline && bytes == byte_limit);
         rows.push(LogRow {
             line,
             offset,

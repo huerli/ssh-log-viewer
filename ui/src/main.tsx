@@ -319,24 +319,42 @@ function DownloadedFiles({ panelId, paths, autoExpandPaths, directories, selecte
   </div>}</aside>;
 }
 const palette = ['#fbbf24', '#60a5fa', '#c084fc', '#34d399'];
+const MAX_HIGHLIGHTS_PER_LINE = 128;
 
-function Highlight({ text, words, sensitive }: { text: string; words: string[]; sensitive: boolean }) {
-  const visible = text.slice(0, 12000);
+function buildHighlighter(words: string[], sensitive: boolean) {
+  const normalize = (word: string) => sensitive ? word : word.toLocaleLowerCase();
   const seen = new Set<string>();
   const tokens = words.filter(word => {
     if (!word) return false;
-    const key = sensitive ? word : word.toLocaleLowerCase();
+    const key = normalize(word);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   }).sort((a, b) => b.length - a.length);
-  if (!tokens.length) return <>{visible}{text.length > visible.length && ' … [超长行显示已截断]'}</>;
+  if (!tokens.length) return null;
   const escaped = tokens.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const parts = visible.split(new RegExp(`(${escaped.join('|')})`, sensitive ? 'g' : 'gi'));
-  return <>{parts.map((part, i) => {
-    const index = tokens.findIndex(t => sensitive ? t === part : t.toLocaleLowerCase() === part.toLocaleLowerCase());
-    return index < 0 ? part : <mark key={i} style={{ background: palette[index % palette.length] }}>{part}</mark>;
-  })}{text.length > visible.length && ' … [超长行显示已截断]'}</>;
+  const pattern = new RegExp(escaped.join('|'), sensitive ? 'g' : 'gi');
+  const colors = new Map(tokens.map((token, i) => [normalize(token), palette[i % palette.length]]));
+  return { pattern, colors, normalize };
+}
+
+function Highlight({ text, highlighter }: { text: string; highlighter: ReturnType<typeof buildHighlighter> }) {
+  const visible = text.slice(0, 12000);
+  const parts: React.ReactNode[] = [];
+  let end = 0;
+  if (highlighter) {
+    let highlighted = 0;
+    for (const { 0: value, index } of visible.matchAll(highlighter.pattern)) {
+      const color = highlighter.colors.get(highlighter.normalize(value));
+      if (color === undefined) continue;
+      if (index > end) parts.push(visible.slice(end, index));
+      parts.push(<mark key={index} style={{ background: color }}>{value}</mark>);
+      end = index + value.length;
+      // Keep the remaining text selectable without creating a DOM node for each repeated match.
+      if (++highlighted === MAX_HIGHLIGHTS_PER_LINE) break;
+    }
+  }
+  return <>{parts}{visible.slice(end)}{text.length > visible.length && ' … [超长行显示已截断]'}</>;
 }
 
 function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, onSelect, onError, onBottomChange, rowHeight, selectedLine, visible }:  {
@@ -356,6 +374,7 @@ function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, on
   const [scroll, setScroll] = useState(0);
   const [height, setHeight] = useState(600);
   const [rows, setRows] = useState<Row[]>([]);
+  const highlighter = useMemo(() => buildHighlighter(words, sensitive), [words, sensitive]);
   const count = filter ? filter.count : doc.ready ? doc.lines : doc.preview?.length || 0;
   const totalHeight = Math.min(8000000, Math.max(height, count * rowHeight));
   const visibleCount = Math.max(1, Math.floor(height / rowHeight));
@@ -465,7 +484,7 @@ function LogView({ doc, words, sensitive, bookmarks, jump, filter, onContext, on
               e.preventDefault();
               if (text.length > 2048 || /[\r\n]/.test(text)) { onError('请选择单行内、不超过 2048 字符的文本'); return; }
               onContext(text, e.clientX, e.clientY);
-            }}><Highlight text={row.text} words={words} sensitive={sensitive} />{(row.truncated || row.displayTruncated) && <em> [超长行显示已截断]</em>}</span>
+            }}><Highlight text={row.text} highlighter={highlighter} />{(row.truncated || row.displayTruncated) && <em> [超长行显示已截断]</em>}</span>
           </div>;
         })}
         {!count && <p className="empty-inline">{filter ? '没有包含该字符串的日志行' : doc.ready ? '文件为空' : '正在准备日志…'}</p>}

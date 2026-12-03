@@ -663,7 +663,7 @@ async fn index_document_bg(
             let payload = {
                 let mut d = doc_arc.lock().unwrap();
                 d.size = index.size;
-                d.index = Some(index);
+                d.index = Some(Arc::new(index));
                 let mut s = doc_summary(&state, &session, &d);
                 if let Some(m) = s.as_object_mut() {
                     m.insert("type".into(), json!("ready"));
@@ -2747,7 +2747,7 @@ async fn dispatch_method(
                 let mut d = doc_arc.lock().unwrap();
                 d.filter = Some(DocumentFilter {
                     token: token.clone(),
-                    positions,
+                    positions: Arc::new(positions),
                 });
             }
             Ok(json!({
