@@ -360,7 +360,13 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 .command-editor { display: grid; gap: 8px; }
 
 .command-button-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border, #cbd5e1); border-radius: 4px; }
-.command-button-bar > select { width: 140px; flex: 0 0 140px; }
+.command-button-bar > .command-select { width: 140px; flex: 0 0 140px; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 9px; border-radius: 5px; background: var(--input); text-align: start; }
+.command-select span { overflow: hidden; text-overflow: ellipsis; }
+.command-select::after { content: ""; width: 6px; height: 6px; flex-shrink: 0; margin: -3px 3px 0 0; border: solid var(--muted); border-width: 0 1px 1px 0; transform: rotate(45deg); }
+.command-select-popup { position: fixed; z-index: 109; box-sizing: border-box; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 5px; background: var(--input); box-shadow: 0 5px 16px #0003; }
+.command-select-popup [role="option"] { cursor: pointer; padding: 6px 9px; overflow-wrap: anywhere; }
+.command-select-popup [aria-selected="true"] { background: var(--selected); }
+.command-select-popup [data-active="true"], .command-select-popup [role="option"]:hover { background: var(--hover); }
 .command-search { display: flex; align-items: center; flex: 0 1 190px; min-width: 120px; position: relative; }
 .command-search input { width: 100%; min-width: 0; padding-right: 28px; }
 .command-search > button { position: absolute; right: 3px; padding: 2px 6px; border: 0; background: transparent; color: inherit; }
@@ -801,7 +807,6 @@ dialog.tbu-dialog {
 .command-stream-dialog>*{flex-shrink:0}
 .settings-backdrop>.directory-settings.command-device-dialog:not(.app-settings){width:min(800px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;display:flex;flex-direction:column;gap:14px}
 .command-device-dialog>*{flex-shrink:0}.command-device-list{display:flex;flex-direction:column;gap:10px}.command-device-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px;border:1px solid var(--border);border-radius:8px}.command-device-row>label{flex:1;min-width:180px}.command-device-row>small{color:var(--muted)}.command-device-dialog footer{display:flex;justify-content:flex-end}.command-device-dialog>.inline>input{flex:1;min-width:160px}.command-device-context{margin:0;padding:0 20px 12px;color:var(--muted);font-size:12px}.command-group-device{min-width:120px;max-width:200px}.command-group-row{flex-wrap:wrap}
-.command-button-bar>select[aria-label="设备大组"]{max-width:180px}
 .command-group-row{grid-template-columns:minmax(110px,1fr) minmax(110px,140px) auto 36px 36px auto auto}
 .settings-backdrop>.directory-settings.command-groups-dialog .command-group-device select{margin:0;min-height:36px;height:36px}
 .command-device-context{flex-shrink:0}

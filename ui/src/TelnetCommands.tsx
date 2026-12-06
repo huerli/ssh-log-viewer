@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { CommandSelect } from './CommandSelect';
 import { parseCommandGroups, commandVariables, renderCommand, randomCommandColor } from '../shared/telnet-commands.mjs';
 type Command = { id: string; name: string; text: string; color?: string };
 type Group = { id: string; name: string; device?: string; commands: Command[] };
@@ -200,8 +201,25 @@ export function TelnetCommands({ onSend, settingsSlot, protocol = 'telnet', visi
   return <div className="telnet-commands" style={visible ? undefined : { display: 'contents' }}>
     <div className="command-button-bar" style={visible ? undefined : { display: 'none' }} onContextMenu={e => { e.preventDefault(); e.stopPropagation(); setMenu({ x: Math.max(8, Math.min(e.clientX, window.innerWidth - 200)), y: Math.max(8, Math.min(e.clientY, window.innerHeight - 165)) }); }}>
 
-      <select aria-label="设备大组" title={'设备大组：' + (device || '未分类')} value={device} onChange={e => { if (e.target.value === '__manage__') openDevices(); else chooseDevice(e.target.value); }}><option value="">未分类</option>{devices.map(value => <option key={value} value={value}>{value}</option>)}<option value="__manage__">＋ 管理设备大组…</option></select>
-      <select aria-label="按钮组" value={group?.id || ''} onChange={e => { if (e.target.value === '__add__') { setGroupName(''); setAddLogLevels(false); setDebugModule('hmi'); setLogLevelCommands({ detail: 'debug hmi detail on', trace: 'debug hmi trace on', log: 'debug hmi log on' }); setAddingGroup(true); } else { setActive(e.target.value); reset(); } }}><option value="" disabled>选择按钮组</option>{deviceGroups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}<option value="__add__">＋ 新增分组…</option></select>
+      {visible && <>
+        <CommandSelect label="设备大组" value={device}
+          options={[{ value: '', label: '未分类' }, ...devices.map(value => ({ value, label: value })), { value: '__manage__', label: '＋ 管理设备大组…' }]}
+          onChange={value => { if (value === '__manage__') openDevices(); else chooseDevice(value); }} />
+        <CommandSelect label="按钮组" value={group?.id || ''} placeholder="选择按钮组"
+          options={[...deviceGroups.map(g => ({ value: g.id, label: g.name })), { value: '__add__', label: '＋ 新增分组…' }]}
+          onChange={value => {
+            if (value === '__add__') {
+              setGroupName('');
+              setAddLogLevels(false);
+              setDebugModule('hmi');
+              setLogLevelCommands({ detail: 'debug hmi detail on', trace: 'debug hmi trace on', log: 'debug hmi log on' });
+              setAddingGroup(true);
+            } else {
+              setActive(value);
+              reset();
+            }
+          }} />
+      </>}
       <div className="command-search">
         <input type="search" aria-label="搜索命令" placeholder="搜索命令…" title="搜索当前协议下所有设备和分组的命令名称、内容，支持空格分隔多个关键词" value={commandQuery} onChange={event => setCommandQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setCommandQuery(''); } }} />
         {commandQuery && <button type="button" aria-label="清空命令搜索" onClick={() => setCommandQuery('')}>×</button>}
