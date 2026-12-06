@@ -423,6 +423,59 @@ impl CredentialStore {
         String::from_utf8(plaintext).map_err(|_| "已保存密码无法解密，请重新输入并保存".to_string())
     }
 
+    pub(crate) async fn commit_node_changes<T>(
+        &self,
+        config: &std::sync::Mutex<AppConfig>,
+        path: &Path,
+        changes: crate::profile_nodes::PasswordChanges,
+        update: impl FnOnce(&mut AppConfig) -> T,
+    ) -> Result<T, String> {
+        let _guard = self.lock.lock().await;
+        let mut current = config.lock().unwrap();
+        let mut next = current.clone();
+        let result = update(&mut next);
+        if changes.additions.is_empty() && changes.removals.is_empty() {
+            next.save(path)?;
+            *current = next;
+            return Ok(result);
+        }
+
+        // A config always points at usable passwords, including between the two file renames.
+        let original = self.load_entries()?;
+        let mut entries = original.clone();
+        let added = !changes.additions.is_empty();
+        for (id, password) in changes.additions {
+            entries.insert(id, self.encrypt_value(&password)?);
+        }
+        if added {
+            self.save_entries(&entries)?;
+        }
+        if let Err(error) = next.save(path) {
+            if added {
+                self.save_entries(&original).map_err(|e| format!("{error}；清理新凭据失败：{e}"))?;
+            }
+            return Err(error);
+        }
+        let mut retired = false;
+        for id in changes.removals {
+            retired |= entries.remove(&id).is_some();
+        }
+        if retired {
+            if let Err(error) = self.save_entries(&entries) {
+                if let Err(rollback) = current.save(path) {
+                    *current = next;
+                    return Err(format!("节点配置已保存，但清理旧凭据失败：{error}；恢复原配置失败：{rollback}"));
+                }
+                if added {
+                    self.save_entries(&original).map_err(|e| format!("{error}；清理新凭据失败：{e}"))?;
+                }
+                return Err(error);
+            }
+        }
+        *current = next;
+        Ok(result)
+    }
+
     pub async fn set(&self, id: &str, password: Option<&str>) -> Result<(), String> {
         let _guard = self.lock.lock().await;
         let mut entries = self.load_entries()?;

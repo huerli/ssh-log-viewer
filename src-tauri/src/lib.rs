@@ -2,6 +2,7 @@ pub mod archive;
 pub mod legacy_storage;
 pub mod log_core;
 pub mod pcap;
+mod profile_nodes;
 pub mod settings;
 pub mod sftp_ops;
 pub mod sqlite_reader;
@@ -18,6 +19,7 @@ use crate::log_core::{
     write_search_export, SearchOptions,
 };
 use crate::pcap::{is_capture_file, load_capture};
+use crate::profile_nodes::{credential_key, previous_node, save_node, PasswordChanges};
 use crate::settings::{
     archive_owner, credential_id, default_downloads_dir, download_path, extraction_path,
     filename_pattern, posix_basename, posix_dirname, posix_join, posix_normalize, source_identity,
@@ -477,11 +479,8 @@ async fn resolve_named_jump(state: &AppState, mut profile: Value) -> Result<Valu
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
     {
-        if let Some(cid) = saved_jump.get("credentialId").and_then(|v| v.as_str()) {
-            state.credentials.get(cid).await?
-        } else {
-            String::new()
-        }
+        let id = credential_key(&saved_jump, Some(format!("saved-jump:{jump_name}")));
+        state.credentials.get(&id).await?
     } else {
         String::new()
     };
@@ -1612,6 +1611,7 @@ async fn dispatch_method(
 
         // --- Profiles & Jump Profiles ---
         "loadProfile" => {
+            let _edit = state.profile_edits.lock().await;
             let name = arg_str(&args, 0);
             let profile = {
                 let mut cfg = state.config.lock().unwrap();
@@ -1621,8 +1621,10 @@ async fn dispatch_method(
                     .find(|p| p.get("name").and_then(|v| v.as_str()) == Some(name.as_str()))
                     .cloned()
                     .ok_or_else(|| "连接配置不存在".to_string())?;
-                cfg.last_profile_name = name;
-                cfg.save(&state.config_path)?;
+                if arg_bool(&args, 1, true) {
+                    cfg.last_profile_name = name;
+                    cfg.save(&state.config_path)?;
+                }
                 found
             };
             let mut resolved = resolve_named_jump(&state, profile.clone()).await?;
@@ -1655,11 +1657,9 @@ async fn dispatch_method(
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     let jpw = if j_has_pw {
-                        if let Some(cid) = jump.get("credentialId").and_then(|v| v.as_str()) {
-                            state.credentials.get(cid).await?
-                        } else {
-                            String::new()
-                        }
+                        let owner = profile["name"].as_str().unwrap_or("");
+                        let id = credential_key(jump, Some(format!("{owner}::jump")));
+                        state.credentials.get(&id).await?
                     } else {
                         String::new()
                     };
@@ -1671,19 +1671,22 @@ async fn dispatch_method(
             Ok(resolved)
         }
         "saveProfile" => {
+            let _edit = state.profile_edits.lock().await;
             let raw = args.first().cloned().unwrap_or(Value::Null);
+            let host = raw["host"].as_str().unwrap_or("").to_string();
+            let name = raw["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(&host).to_string();
+            let editing = args.get(1).and_then(Value::as_str);
+            let previous = {
+                let cfg = state.config.lock().unwrap();
+                let previous = previous_node(&cfg.profiles, &name, editing)?;
+                if let Some(jump) = raw["jumpName"].as_str().filter(|s| !s.is_empty()) {
+                    if editing.is_some() && !cfg.jump_profiles.iter().any(|node| node["name"] == jump) {
+                        return Err("关联的跳板机已被删除或改名，请重新选择".into());
+                    }
+                }
+                previous
+            };
             let profile = resolve_named_jump(&state, raw).await?;
-            let host = profile
-                .get("host")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let name = profile
-                .get("name")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&host)
-                .to_string();
             let port = profile
                 .get("port")
                 .and_then(|v| v.as_u64())
@@ -1741,102 +1744,28 @@ async fn dispatch_method(
                 saved["jumpName"] = json!(jn);
             }
 
-            let id = credential_id(&saved);
-            let previous = {
-                let cfg = state.config.lock().unwrap();
-                cfg.profiles
-                    .iter()
-                    .find(|p| p.get("name").and_then(|v| v.as_str()) == Some(name.as_str()))
-                    .cloned()
-            };
-            if let Some(prev_cid) = previous
-                .as_ref()
-                .and_then(|p| p.get("credentialId"))
-                .and_then(|v| v.as_str())
-            {
-                if prev_cid != id {
-                    state.credentials.set(prev_cid, None).await?;
-                }
-            }
-            let entered_pw = profile
-                .get("password")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty());
-            if auth == "password" && remember_pw {
-                if let Some(pw) = entered_pw {
-                    state.credentials.set(&id, Some(pw)).await?;
-                }
-                let prev_has = previous.as_ref().is_some_and(|p| {
-                    p.get("hasPassword").and_then(|v| v.as_bool()).unwrap_or(false)
-                        && p.get("credentialId").and_then(|v| v.as_str()) == Some(id.as_str())
-                });
-                saved["hasPassword"] = json!(entered_pw.is_some() || prev_has);
+            let mut passwords = PasswordChanges::default();
+            passwords.configure(&mut saved, &profile, previous.as_ref(), None, true);
+            let old_inline = previous.as_ref()
+                .filter(|p| p["jumpName"].as_str().unwrap_or("").is_empty())
+                .and_then(|p| p.get("jump"));
+            let old_jump_name = previous.as_ref()
+                .and_then(|p| p["name"].as_str())
+                .map(|s| format!("{s}::jump"));
+            if let Some(jump) = saved.get_mut("jump").filter(|_| jump_name.is_none()) {
+                let enabled = jump["enabled"].as_bool().unwrap_or(false);
+                passwords.configure(jump, &profile["jump"], old_inline, old_jump_name, enabled);
             } else {
-                state.credentials.set(&id, None).await?;
+                passwords.forget(old_inline, old_jump_name);
             }
-
-            if saved.get("jump").is_some() && jump_name.is_none() {
-                let mut jump_for_id = saved["jump"].clone();
-                jump_for_id["name"] = json!(format!("{name}::jump"));
-                let jid = credential_id(&jump_for_id);
-                if previous
-                    .as_ref()
-                    .and_then(|p| p.get("jumpName"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.is_empty())
-                    .unwrap_or(true)
-                {
-                    if let Some(prev_jid) = previous
-                        .as_ref()
-                        .and_then(|p| p.get("jump"))
-                        .and_then(|j| j.get("credentialId"))
-                        .and_then(|v| v.as_str())
-                    {
-                        if prev_jid != jid {
-                            state.credentials.set(prev_jid, None).await?;
-                        }
-                    }
-                }
-                saved["jump"]["credentialId"] = json!(jid);
-                let j_enabled = saved["jump"]["enabled"].as_bool().unwrap_or(false);
-                let j_auth = saved["jump"]["auth"].as_str().unwrap_or("password");
-                let j_rem = saved["jump"]["rememberPassword"].as_bool().unwrap_or(false);
-                let j_entered = profile
-                    .get("jump")
-                    .and_then(|j| j.get("password"))
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty());
-                if j_enabled && j_auth == "password" && j_rem {
-                    if let Some(pw) = j_entered {
-                        state.credentials.set(&jid, Some(pw)).await?;
-                    }
-                    let prev_has = previous
-                        .as_ref()
-                        .and_then(|p| p.get("jump"))
-                        .is_some_and(|j| {
-                            j.get("hasPassword").and_then(|v| v.as_bool()).unwrap_or(false)
-                                && j.get("credentialId").and_then(|v| v.as_str())
-                                    == Some(jid.as_str())
-                        });
-                    saved["jump"]["hasPassword"] = json!(j_entered.is_some() || prev_has);
-                } else {
-                    state.credentials.set(&jid, None).await?;
-                }
-            }
-            saved["credentialId"] = json!(id);
-
-            let profiles = {
-                let mut cfg = state.config.lock().unwrap();
-                cfg.profiles
-                    .retain(|p| p.get("name").and_then(|v| v.as_str()) != Some(name.as_str()));
-                cfg.profiles.push(saved);
-                cfg.last_profile_name = name;
-                cfg.save(&state.config_path)?;
-                cfg.profiles.clone()
-            };
+            let profiles = save_node(
+                &state.config, &state.config_path, &state.credentials,
+                passwords, false, previous.as_ref(), saved,
+            ).await?;
             Ok(json!(profiles))
         }
         "importServerAsJump" => {
+            let _edit = state.profile_edits.lock().await;
             let name = arg_str(&args, 0);
             let saved = {
                 let cfg = state.config.lock().unwrap();
@@ -1874,6 +1803,7 @@ async fn dispatch_method(
             }))
         }
         "loadJumpProfile" => {
+            let _edit = state.profile_edits.lock().await;
             let name = arg_str(&args, 0);
             let mut saved = {
                 let mut cfg = state.config.lock().unwrap();
@@ -1883,8 +1813,10 @@ async fn dispatch_method(
                     .find(|j| j.get("name").and_then(|v| v.as_str()) == Some(name.as_str()))
                     .cloned()
                     .ok_or_else(|| "跳板机配置不存在".to_string())?;
-                cfg.last_jump_name = name;
-                cfg.save(&state.config_path)?;
+                if arg_bool(&args, 1, true) {
+                    cfg.last_jump_name = name;
+                    cfg.save(&state.config_path)?;
+                }
                 found
             };
             let pw = if saved
@@ -1892,11 +1824,9 @@ async fn dispatch_method(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
             {
-                if let Some(cid) = saved.get("credentialId").and_then(|v| v.as_str()) {
-                    state.credentials.get(cid).await?
-                } else {
-                    String::new()
-                }
+                let owner = saved["name"].as_str().unwrap_or("");
+                let id = credential_key(&saved, Some(format!("saved-jump:{owner}")));
+                state.credentials.get(&id).await?
             } else {
                 String::new()
             };
@@ -1904,6 +1834,7 @@ async fn dispatch_method(
             Ok(saved)
         }
         "saveJumpProfile" => {
+            let _edit = state.profile_edits.lock().await;
             let value = args.first().cloned().unwrap_or(Value::Null);
             let name = value
                 .get("name")
@@ -1957,56 +1888,27 @@ async fn dispatch_method(
                 "rememberPassword": remember_pw,
                 "hasPassword": false,
             });
-            let mut id_src = saved.clone();
-            id_src["name"] = json!(format!("saved-jump:{name}"));
-            let id = credential_id(&id_src);
-
             let previous = {
                 let cfg = state.config.lock().unwrap();
-                cfg.jump_profiles
-                    .iter()
-                    .find(|j| j.get("name").and_then(|v| v.as_str()) == Some(name.as_str()))
-                    .cloned()
+                previous_node(&cfg.jump_profiles, &name, args.get(1).and_then(Value::as_str))?
             };
-            if let Some(prev_cid) = previous
-                .as_ref()
-                .and_then(|p| p.get("credentialId"))
-                .and_then(|v| v.as_str())
-            {
-                if prev_cid != id {
-                    state.credentials.set(prev_cid, None).await?;
-                }
-            }
-            let entered_pw = value
-                .get("password")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty());
-            if auth == "password" && remember_pw {
-                if let Some(pw) = entered_pw {
-                    state.credentials.set(&id, Some(pw)).await?;
-                }
-                let prev_has = previous.as_ref().is_some_and(|p| {
-                    p.get("hasPassword").and_then(|v| v.as_bool()).unwrap_or(false)
-                        && p.get("credentialId").and_then(|v| v.as_str()) == Some(id.as_str())
-                });
-                saved["hasPassword"] = json!(entered_pw.is_some() || prev_has);
-            } else {
-                state.credentials.set(&id, None).await?;
-            }
-            saved["credentialId"] = json!(id);
-
-            let jumps = {
-                let mut cfg = state.config.lock().unwrap();
-                cfg.jump_profiles
-                    .retain(|j| j.get("name").and_then(|v| v.as_str()) != Some(name.as_str()));
-                cfg.jump_profiles.push(saved);
-                cfg.last_jump_name = name;
-                cfg.save(&state.config_path)?;
-                cfg.jump_profiles.clone()
-            };
+            let old_name = previous.as_ref()
+                .and_then(|p| p["name"].as_str())
+                .map(|s| format!("saved-jump:{s}"));
+            let mut passwords = PasswordChanges::default();
+            passwords.configure(&mut saved, &value, previous.as_ref(), old_name, true);
+            let jumps = save_node(
+                &state.config, &state.config_path, &state.credentials,
+                passwords, true, previous.as_ref(), saved,
+            ).await?;
             Ok(json!(jumps))
         }
+        "confirmTelnetNodeDelete" => {
+            let name = arg_str(&args, 0);
+            Ok(json!(confirm_dialog(&app, "删除 Telnet 节点", &format!("删除节点“{name}”？"), "删除").await))
+        }
         "deleteProfile" => {
+            let _edit = state.profile_edits.lock().await;
             let name = arg_str(&args, 0);
             let saved = {
                 let cfg = state.config.lock().unwrap();
@@ -2026,39 +1928,23 @@ async fn dispatch_method(
             if !confirmed {
                 return Ok(Value::Null);
             }
-            let cid = saved
-                .get("credentialId")
-                .and_then(|v| v.as_str())
-                .map(String::from)
-                .unwrap_or_else(|| credential_id(&saved));
-            let _ = state.credentials.set(&cid, None).await;
-            if saved
-                .get("jumpName")
-                .and_then(|v| v.as_str())
-                .map(|s| s.is_empty())
-                .unwrap_or(true)
-            {
-                if let Some(jid) = saved
-                    .get("jump")
-                    .and_then(|j| j.get("credentialId"))
-                    .and_then(|v| v.as_str())
-                {
-                    let _ = state.credentials.set(jid, None).await;
-                }
+            let mut passwords = PasswordChanges::default();
+            passwords.forget(Some(&saved), None);
+            if saved["jumpName"].as_str().unwrap_or("").is_empty() {
+                passwords.forget(saved.get("jump"), Some(format!("{name}::jump")));
             }
-            let profiles = {
-                let mut cfg = state.config.lock().unwrap();
+            let profiles = state.credentials.commit_node_changes(&state.config, &state.config_path, passwords, |cfg| {
                 cfg.profiles
                     .retain(|p| p.get("name").and_then(|v| v.as_str()) != Some(name.as_str()));
                 if cfg.last_profile_name == name {
                     cfg.last_profile_name.clear();
                 }
-                cfg.save(&state.config_path)?;
                 cfg.profiles.clone()
-            };
+            }).await?;
             Ok(json!(profiles))
         }
         "deleteJumpProfile" => {
+            let _edit = state.profile_edits.lock().await;
             let name = arg_str(&args, 0);
             let (saved, affected_count) = {
                 let cfg = state.config.lock().unwrap();
@@ -2090,11 +1976,9 @@ async fn dispatch_method(
             if !confirmed {
                 return Ok(Value::Null);
             }
-            if let Some(cid) = saved.get("credentialId").and_then(|v| v.as_str()) {
-                let _ = state.credentials.set(cid, None).await;
-            }
-            let (profiles, jump_profiles) = {
-                let mut cfg = state.config.lock().unwrap();
+            let mut passwords = PasswordChanges::default();
+            passwords.forget(Some(&saved), Some(format!("saved-jump:{name}")));
+            let (profiles, jump_profiles) = state.credentials.commit_node_changes(&state.config, &state.config_path, passwords, |cfg| {
                 cfg.jump_profiles
                     .retain(|j| j.get("name").and_then(|v| v.as_str()) != Some(name.as_str()));
                 for p in &mut cfg.profiles {
@@ -2125,9 +2009,8 @@ async fn dispatch_method(
                 if cfg.last_jump_name == name {
                     cfg.last_jump_name.clear();
                 }
-                cfg.save(&state.config_path)?;
                 (cfg.profiles.clone(), cfg.jump_profiles.clone())
-            };
+            }).await?;
             Ok(json!({ "profiles": profiles, "jumpProfiles": jump_profiles }))
         }
 
@@ -2402,7 +2285,10 @@ async fn dispatch_method(
         "connect" => {
             let raw_profile = args.first().cloned().unwrap_or(Value::Null);
             let _ = disconnect_session(&state, &app, &session, false).await;
-            let profile = resolve_named_jump(&state, raw_profile).await?;
+            let profile = {
+                let _edit = state.profile_edits.lock().await;
+                resolve_named_jump(&state, raw_profile).await?
+            };
             let cancel = Arc::new(AtomicBool::new(false));
             *session.ssh_attempt_cancel.lock().unwrap() = Some(Arc::clone(&cancel));
 
@@ -4277,11 +4163,13 @@ async fn dispatch_method(
             let id = web_password_id(&address, &username);
             if !remember {
                 state.credentials.set(&id, None).await?;
+                Ok(json!(false))
             } else if !password.is_empty() {
                 state.credentials.set(&id, Some(&password)).await?;
+                Ok(json!(true))
+            } else {
+                Ok(json!(!state.credentials.get(&id).await?.is_empty()))
             }
-            let stored = state.credentials.get(&id).await?;
-            Ok(json!(!stored.is_empty()))
         }
         "webTelnetLogin" => {
             let address = normalize_web_address(&arg_str(&args, 0))?;

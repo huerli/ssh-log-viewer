@@ -9,14 +9,8 @@ import { SearchAddon } from '@xterm/addon-search';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import React, { useEffect, useRef, useState } from 'react';
-type DirectNode = { id: string; name: string; host: string; port: number };
-type WebNode = { id: string; name: string; address: string; username: string; rememberPassword?: boolean };
-function readDirectNodes(): DirectNode[] {
-  try { const saved = JSON.parse(localStorage.getItem('direct-telnet-nodes') || '[]'); return Array.isArray(saved) ? saved.filter(node => node && typeof node.id === 'string' && typeof node.name === 'string' && typeof node.host === 'string' && node.host.trim() && Number.isInteger(node.port) && node.port >= 1 && node.port <= 65535) : []; } catch { return []; }
-}
-function readWebNodes(): WebNode[] {
-  try { const saved = JSON.parse(localStorage.getItem('web-telnet-nodes') || '[]'); return Array.isArray(saved) ? saved.filter(node => node && typeof node.id === 'string' && typeof node.name === 'string' && typeof node.address === 'string' && node.address.trim() && typeof node.username === 'string' && node.username.trim()) : []; } catch { return []; }
-}
+import { TelnetNodeEditor, newDirectDraft, newWebDraft, type EditorMode } from './TelnetNodeEditor';
+import { readDirectNodes, readWebNodes, telnetNodesChanged, type DirectNode, type WebNode } from './telnetNodes';
 
 function WebTelnetPeriodicSend({ connectionId }: { connectionId?: string }) {
   const api = useViewer();
@@ -89,20 +83,18 @@ export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpe
   const connectedWebModeRef = useRef(Boolean(seed?.webMode));
   const webLineRef = useRef('');
   const [webNodes, setWebNodes] = useState<WebNode[]>(readWebNodes);
-  const [webNodeId, setWebNodeId] = useState('');
+  const [webNodeId, setWebNodeId] = useState(seed?.webMode ? seed.nodeId || '' : '');
   const [webNodeName, setWebNodeName] = useState(seed?.name || '');
-  const [connectionSettings, setConnectionSettings] = useState(false);
-  function saveWebNodes(nodes: typeof webNodes) { localStorage.setItem('web-telnet-nodes', JSON.stringify(nodes)); setWebNodes(nodes); }
-  function selectWebNode(id: string) {
-    const node = webNodes.find(item => item.id === id);
-    setWebNodeId(id); setWebNodeName(node?.name || '');
+  const [editor, setEditor] = useState<{ mode: EditorMode; isNew: boolean } | null>(null);
+  function selectWebNode(node?: WebNode) {
+    setWebNodeId(node?.id || ''); setWebNodeName(node?.name || '');
     setDevice(''); setDeviceName(''); setDeviceQuery('');
     setWebAddress(node?.address || ''); setWebUser(node?.username || '');
-    setWebPassword(''); setRememberPassword(node?.rememberPassword ?? true); setTelnetToken(''); setWebLoginStatus('');
+    setWebPassword(''); setRememberPassword(node?.rememberPassword ?? true); setTelnetToken('');
   }
   const [webAddress, setWebAddress] = useState(seed?.webAddress || '');
   const [webUser, setWebUser] = useState(seed?.webUser || '');
-  const [rememberPassword, setRememberPassword] = useState(true);
+  const [rememberPassword, setRememberPassword] = useState(seed?.rememberPassword ?? true);
   const [webPassword, setWebPassword] = useState(seed?.webPassword || '');
   const [deviceQuery, setDeviceQuery] = useState('');
   const [deviceSearchError, setDeviceSearchError] = useState('');
@@ -134,35 +126,37 @@ export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpe
     return () => { pending = false; clearTimeout(timer); };
   }, [deviceQuery, webAddress, webUser, webMode, isSsh]);
   const [telnetToken, setTelnetToken] = useState(seed?.token || '');
-  const [webLoginStatus, setWebLoginStatus] = useState('');
-  const [settingsError, setSettingsError] = useState('');
   const [directNodes, setDirectNodes] = useState<DirectNode[]>(readDirectNodes);
-  const [directNodeId, setDirectNodeId] = useState('');
+  const [directNodeId, setDirectNodeId] = useState(seed && !seed.webMode ? seed.nodeId || '' : '');
   const [directNodeName, setDirectNodeName] = useState(seed?.name || '');
   const [host, setHost] = useState(seed?.host || '');
   const [port, setPort] = useState(seed?.port || 23);
-  function saveDirectNodes(nodes: typeof directNodes) {
-    localStorage.setItem('direct-telnet-nodes', JSON.stringify(nodes)); setDirectNodes(nodes);
-  }
-  function selectDirectNode(id: string) {
-    const node = directNodes.find(item => item.id === id);
+  function selectDirectNode(node?: DirectNode) {
     setDirectNodeId(node?.id || ''); setDirectNodeName(node?.name || '');
     setHost(node?.host || ''); setPort(node?.port || 23);
   }
   useEffect(() => {
     if (isSsh) return;
-    const refreshImportedNodes = () => {
+    const refreshNodes = () => {
       const direct = readDirectNodes();
       const web = readWebNodes();
       setDirectNodes(direct); setWebNodes(web);
-      const selectedDirect = direct.find(node => node.id === directNodeId);
-      if (selectedDirect) { setDirectNodeId(selectedDirect.id); setDirectNodeName(selectedDirect.name); setHost(selectedDirect.host); setPort(selectedDirect.port); }
-      const selectedWeb = web.find(node => node.id === webNodeId);
-      if (selectedWeb) { setWebNodeId(selectedWeb.id); setWebNodeName(selectedWeb.name); setWebAddress(selectedWeb.address); setWebUser(selectedWeb.username); setRememberPassword(selectedWeb.rememberPassword ?? true); }
+      if (directNodeId) selectDirectNode(direct.find(node => node.id === directNodeId));
+      if (!webNodeId) return;
+      const selected = web.find(node => node.id === webNodeId);
+      if (!selected || selected.address !== webAddress || selected.username !== webUser) selectWebNode(selected);
+      else { setWebNodeName(selected.name); setRememberPassword(selected.rememberPassword ?? true); }
     };
-    window.addEventListener('connection-config-imported', refreshImportedNodes);
-    return () => window.removeEventListener('connection-config-imported', refreshImportedNodes);
-  }, [isSsh, directNodeId, webNodeId]);
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === 'direct-telnet-nodes' || event.key === 'web-telnet-nodes') refreshNodes();
+    };
+    window.addEventListener(telnetNodesChanged, refreshNodes);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(telnetNodesChanged, refreshNodes);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [isSsh, directNodeId, webNodeId, webAddress, webUser]);
   const connectedRef = useRef(false);
   const connectionVersion = useRef(0);
   const sshOpening = useRef(false);
@@ -382,26 +376,26 @@ export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpe
   useEffect(() => {
     if (isSsh && active && outputVisible && sshConnection && displaySlot && !connectedRef.current) void openSshTerminal();
   }, [isSsh, active, outputVisible, sshConnection, displaySlot]);
-  const currentTelnet: TerminalSeed = { host, port, name: webMode ? webNodeName : directNodeName, webMode, webAddress, webUser, webPassword, rememberPassword, device, deviceName, token: telnetToken };
+  const currentTelnet: TerminalSeed = { nodeId: webMode ? webNodeId : directNodeId, host, port, name: webMode ? webNodeName : directNodeName, webMode, webAddress, webUser, webPassword, rememberPassword, device, deviceName, token: telnetToken };
   async function connectTelnet(reuseOriginal = false) {
     const target: TerminalSeed = reuseOriginal && lastTelnetAttempt.current ? lastTelnetAttempt.current : currentTelnet;
     const { host, port, webMode, webAddress, webUser, webPassword, rememberPassword, device, deviceName, token: telnetToken } = target;
     const webNodeName = target.name, directNodeName = target.name;
-    if (!webMode && !host.trim()) { setConnectionSettings(true); setStatus('请填写新增连接的主机和端口'); return; }
-    if (connectLock.current) return; if (session.beforeConnect({ kind: 'telnet', terminal: { host, port, name: webMode ? webNodeName : directNodeName, webMode, webAddress, webUser, webPassword, rememberPassword, device, deviceName, token: telnetToken } })) return; if (connectedRef.current) { await showOutputRef.current(); terminal.current?.focus(); return; } lastTelnetAttempt.current = target; connectedWebModeRef.current = Boolean(webMode); connectLock.current = true; session.title(`Telnet · ${webMode ? webNodeName || device : directNodeName || host}`); const attempt = ++connectionVersion.current; const current = () => connectionVersion.current === attempt; setBusy(true); await showOutputRef.current();
+    if (!webMode && !host.trim()) { setEditor({ mode: 'direct', isNew: false }); setStatus('请填写新增连接的主机和端口'); return; }
+    if (connectLock.current) return; if (session.beforeConnect({ kind: 'telnet', terminal: target })) return; if (connectedRef.current) { await showOutputRef.current(); terminal.current?.focus(); return; } lastTelnetAttempt.current = target; connectedWebModeRef.current = Boolean(webMode); connectLock.current = true; session.title(`Telnet · ${webMode ? webNodeName || device : directNodeName || host}`); const attempt = ++connectionVersion.current; const current = () => connectionVersion.current === attempt; setBusy(true); await showOutputRef.current();
       if (!everConnected.current) terminal.current?.reset();
       searchAddon.current?.clearDecorations();
       setSearchText(''); setSearchMessage(''); searchingRef.current = false;
       webLineRef.current = '';
       connectedRef.current = false; setConnected(false); setStatus('连接中…'); try { if (webMode) {
-        if (!webAddress.trim()) { setConnectionSettings(true); setStatus('请在设置中填写服务地址'); return; }
+        if (!webAddress.trim()) { setEditor({ mode: 'web', isNew: false }); setStatus('请在设置中填写服务地址'); return; }
         if (!device.trim() || !telnetToken) {
-          if (!webUser.trim()) { setConnectionSettings(true); setStatus('请在设置中填写用户名和密码'); return; }
+          if (!webUser.trim()) { setEditor({ mode: 'web', isNew: false }); setStatus('请在设置中填写用户名和密码'); return; }
           if (webPassword) await api.webTelnetPassword(webAddress, webUser, webPassword, rememberPassword);
           if (!current()) return;
           await api.webTelnetLogin(webAddress, webUser, webPassword);
           if (!current()) return;
-          setWebPassword(''); setWebLoginStatus('登录成功');
+          setWebPassword('');
         }
         if (!device.trim()) {
           await api.telnetClose();
@@ -428,49 +422,40 @@ export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpe
       searchInput.current?.focus(); searchInput.current?.select();
     }
   }}>
-    {connectionSlot && !isSsh && createPortal(<section className="telnet-sidebar"><div className="panel-title">Telnet <span className={`connection-status telnet-connection-status${connected ? ' connected' : busy ? ' connecting' : ''}`} role="status" aria-label="Telnet 连接状态">{status}</span></div><div className="inline telnet-controls"><select aria-label="Telnet 连接选择" value={webMode ? webNodeId || '__web__' : directNodeId || '__direct__'} onChange={e => { if (e.target.value === '__direct__' || directNodes.some(node => node.id === e.target.value)) { setWebMode(false); if (e.target.value === '__direct__') { selectDirectNode(''); setConnectionSettings(true); } else selectDirectNode(e.target.value); } else { setWebMode(true); if (e.target.value !== '__web__') selectWebNode(e.target.value); } }}>
+    {connectionSlot && !isSsh && createPortal(<section className="telnet-sidebar"><div className="panel-title">Telnet <span className={`connection-status telnet-connection-status${connected ? ' connected' : busy ? ' connecting' : ''}`} role="status" aria-label="Telnet 连接状态">{status}</span></div><div className="inline telnet-controls"><select aria-label="Telnet 连接选择" value={(webMode ? webNodeId : directNodeId) || ''} onChange={e => {
+      const id = e.target.value;
+      if (id === '__direct__' || id === '__web__') {
+        setEditor({ mode: id === '__direct__' ? 'direct' : 'web', isNew: true });
+        return;
+      }
+      const direct = directNodes.find(node => node.id === id);
+      if (direct) { selectDirectNode(direct); setWebMode(false); }
+      else { selectWebNode(webNodes.find(node => node.id === id)); setWebMode(true); }
+    }}>
+      <option value="" disabled>{(webMode ? webNodeName || webAddress : directNodeName || host) || '选择或新增 Telnet 节点'}</option>
       <optgroup label="本地直连">
-        <option value="__direct__">本地直连 · 新增连接…</option>
+        <option value="__direct__">本地直连 · 新增节点…</option>
         {directNodes.map(node => <option key={node.id} value={node.id}>本地直连 · {node.name} · {node.host}:{node.port}</option>)}
       </optgroup>
       <optgroup label="Web 端连接">
-        <option value="__web__">Web 端连接 · 远程设备…</option>
+        <option value="__web__">Web 端连接 · 新增节点…</option>
         {webNodes.map(node => <option key={node.id} value={node.id}>Web 端连接 · {node.name} · {node.address}</option>)}
       </optgroup>
-    </select>{webMode && <><label>设备/车号<input aria-label="设备号或车号" value={deviceQuery || device} onChange={e => { deviceSearchVersion.current++; setDevice(''); setDeviceName(''); setDeviceQuery(e.target.value); setDeviceMatches([]); setDeviceSearchOpen(false); }} placeholder="输入设备号或车号关键词" /></label>{deviceSearchOpen && <div className="device-search-results" role="listbox" aria-label="设备搜索结果">{deviceSearching ? <small>搜索中…</small> : deviceSearchError ? <small>{deviceSearchError}</small> : deviceMatches.length ? deviceMatches.map(item => <button role="option" aria-selected={device === item.number} key={item.number} title={`车号：${item.name || '未知'} · 设备号：${item.number}`} onClick={() => { deviceSearchVersion.current++; setDevice(item.number); setDeviceName(item.name); setDeviceQuery(''); setDeviceSearchOpen(false); setDeviceSearching(false); }}><i className={`device-status-dot ${item.online ? 'online' : 'offline'}`} aria-label={item.online ? '在线' : '离线'} />{`${item.name || '未知车号'} · ${item.number}`}</button>) : <small>没有匹配的设备</small>}</div>}</>}<div className="telnet-connection-actions"><button onClick={() => setConnectionSettings(true)}>⚙ 设置</button><button ref={connectButton} className="primary" disabled={busy} onClick={() => void connectTelnet()}>连接</button><button onClick={() => { connectionVersion.current++; setWebConnectionId(undefined); void api.telnetClose(); connectedRef.current = false; setConnected(false); setStatus('已断开'); }}>断开</button><button onClick={() => terminal.current?.clear()}>清屏</button><label><input type="checkbox" checked={echo} onChange={e => { setEcho(e.target.checked); echoRef.current = e.target.checked; }} />本地回显</label></div>
+    </select>{webMode && <><label>设备/车号<input aria-label="设备号或车号" value={deviceQuery || device} onChange={e => { deviceSearchVersion.current++; setDevice(''); setDeviceName(''); setDeviceQuery(e.target.value); setDeviceMatches([]); setDeviceSearchOpen(false); }} placeholder="输入设备号或车号关键词" /></label>{deviceSearchOpen && <div className="device-search-results" role="listbox" aria-label="设备搜索结果">{deviceSearching ? <small>搜索中…</small> : deviceSearchError ? <small>{deviceSearchError}</small> : deviceMatches.length ? deviceMatches.map(item => <button role="option" aria-selected={device === item.number} key={item.number} title={`车号：${item.name || '未知'} · 设备号：${item.number}`} onClick={() => { deviceSearchVersion.current++; setDevice(item.number); setDeviceName(item.name); setDeviceQuery(''); setDeviceSearchOpen(false); setDeviceSearching(false); }}><i className={`device-status-dot ${item.online ? 'online' : 'offline'}`} aria-label={item.online ? '在线' : '离线'} />{`${item.name || '未知车号'} · ${item.number}`}</button>) : <small>没有匹配的设备</small>}</div>}</>}<div className="telnet-connection-actions"><button onClick={() => setEditor({ mode: webMode ? 'web' : 'direct', isNew: false })}>⚙ 设置</button><button ref={connectButton} className="primary" disabled={busy} onClick={() => void connectTelnet()}>连接</button><button onClick={() => { connectionVersion.current++; setWebConnectionId(undefined); void api.telnetClose(); connectedRef.current = false; setConnected(false); setStatus('已断开'); }}>断开</button><button onClick={() => terminal.current?.clear()}>清屏</button><label><input type="checkbox" checked={echo} onChange={e => { setEcho(e.target.checked); echoRef.current = e.target.checked; }} />本地回显</label></div>
       {(webConnectionId || (webMode && !connected)) && <WebTelnetPeriodicSend key={webConnectionId} connectionId={webConnectionId} />}
     </div></section>, connectionSlot)}
-    {!isSsh && connectionSettings && <div className="settings-backdrop" style={{ zIndex: 115 }} onClick={() => { setSettingsError(''); setConnectionSettings(false); }}><form className="directory-settings telnet-connection-settings" role="dialog" aria-label="Telnet 连接设置" onClick={e => e.stopPropagation()} onSubmit={async e => {
-      e.preventDefault();
-      setSettingsError('');
-      if (webMode) {
-        const cleanAddress = webAddress.trim().split(/[?#]/)[0].replace(/\/+$/, '');
-        const id = webNodeId || crypto.randomUUID();
-        const node = { id, name: webNodeName.trim() || cleanAddress, address: cleanAddress, username: webUser.trim(), rememberPassword };
-        try { await api.webTelnetPassword(cleanAddress, webUser, webPassword, rememberPassword); } catch (error) { const msg = String(error); setSettingsError(msg); setStatus(msg); return; }
-        setWebAddress(cleanAddress);
-        saveWebNodes([...webNodes.filter(item => item.id !== id), node]); setWebNodeId(id); setWebNodeName(node.name);
-      } else {
-        if (!host.trim() || !Number.isInteger(port) || port < 1 || port > 65535) return;
-        const id = directNodeId || crypto.randomUUID();
-        const node = { id, name: directNodeName.trim() || host.trim() + ':' + port, host: host.trim(), port };
-        saveDirectNodes(directNodes.some(item => item.id === id) ? directNodes.map(item => item.id === id ? node : item) : [...directNodes, node]);
-        setDirectNodeId(id); setDirectNodeName(node.name); setHost(node.host);
-      }
-      setConnectionSettings(false);
-    }}><div className="panel-title">Telnet 设置<button type="button" aria-label="关闭设置" onClick={() => { setSettingsError(''); setConnectionSettings(false); }}>×</button></div>
-      <label>连接方式<select value={webMode ? 'web' : 'direct'} onChange={e => { setSettingsError(''); setWebMode(e.target.value === 'web'); }}><option value="direct">本地直连</option><option value="web">Web 端连接</option></select></label>
-      {webMode ? <>
-        <label>登录节点<select aria-label="Web 登录节点" value={webNodeId} onChange={e => { setSettingsError(''); selectWebNode(e.target.value); }}><option value="">＋ 新建节点</option>{webNodes.map(node => <option key={node.id} value={node.id}>{node.name} · {node.address}</option>)}</select></label>
-        <label>名称<input value={webNodeName} placeholder="选填，默认使用服务地址" onChange={e => setWebNodeName(e.target.value)} /></label>
-        <label>服务地址<input required aria-label="Web 服务地址" value={webAddress} placeholder="http://服务器:端口" onChange={e => { setSettingsError(''); setWebAddress(e.target.value); }} /></label>
-        <label>用户名<input required value={webUser} onChange={e => setWebUser(e.target.value)} /></label>
-        <label>密码<input type="password" autoComplete="off" value={webPassword} placeholder="留空使用已保存密码" onChange={e => setWebPassword(e.target.value)} /></label><label className="web-remember-password"><input type="checkbox" checked={rememberPassword} onChange={e => setRememberPassword(e.target.checked)} />记住密码</label>
-        <details><summary>高级选项</summary><label>专用令牌（通常无需填写）<input type="password" value={telnetToken} onChange={e => setTelnetToken(e.target.value)} /></label></details>
-      </> : <><label>直连配置<select aria-label="直连配置" value={directNodeId} onChange={e => selectDirectNode(e.target.value)}><option value="">＋ 新建直连</option>{directNodes.map(node => <option key={node.id} value={node.id}>{node.name} · {node.host}:{node.port}</option>)}</select></label><label>名称<input aria-label="直连名称" value={directNodeName} placeholder="选填，默认使用主机和端口" onChange={e => setDirectNodeName(e.target.value)} /></label><label>主机<input required value={host} onChange={e => setHost(e.target.value)} /></label><label>端口<input required type="number" min={1} max={65535} value={port} onChange={e => setPort(Number(e.target.value))} /></label></>}
-      {settingsError && <p className="error" role="alert">{settingsError}</p>}
-      <div className="inline"><button className="primary">保存</button><button type="button" onClick={() => { setSettingsError(''); setConnectionSettings(false); }}>取消</button>{!webMode && <button type="button" onClick={() => selectDirectNode('')}>新增直连</button>}{!webMode && directNodeId && <button type="button" onClick={() => { const next = directNodes.filter(node => node.id !== directNodeId); saveDirectNodes(next); selectDirectNode(next[0]?.id || ''); }}>删除直连</button>}{webMode && webNodeId && <button type="button" onClick={() => { saveWebNodes(webNodes.filter(node => node.id !== webNodeId)); selectWebNode(''); }}>删除节点</button>}</div>
-    </form></div>}
+    {!isSsh && editor && <TelnetNodeEditor mode={editor.mode} onClose={() => setEditor(null)}
+      onModeChange={mode => setEditor({ mode, isNew: editor.isNew })}
+      directNodes={directNodes} webNodes={webNodes} initialId={editor.isNew ? '' : editor.mode === 'web' ? webNodeId : directNodeId}
+      directDraft={editor.isNew ? newDirectDraft() : { name: directNodeName, host, port }}
+      webDraft={editor.isNew ? newWebDraft() : { name: webNodeName, address: webAddress, username: webUser, remember: rememberPassword, password: webPassword, token: telnetToken }}
+      onDirectSaved={node => { selectDirectNode(node); setWebMode(false); }}
+      onWebSaved={(node, draft) => {
+        if (node.address !== webAddress || node.username !== webUser || (webNodeId && node.id !== webNodeId)) selectWebNode(node);
+        setWebNodeId(node.id); setWebNodeName(node.name); setWebAddress(node.address); setWebUser(node.username);
+        setWebPassword(draft.password); setRememberPassword(draft.remember); setTelnetToken(draft.token); setWebMode(true);
+      }}
+    />}
     {settingsSlot && createPortal(<><button onClick={() => setLogSettings(true)}>日志设置…</button><button onClick={async () => { try { const file = await (isSsh ? api.sshTerminalSaveOutput() : api.telnetSaveOutput()); if (file) setLogApplied('已保存：' + file); } catch (error) { setLogApplied(String(error)); } }}>保存输出…</button>{logApplied && <small role="status">{logApplied}</small>}</>, settingsSlot)}
     {logSettings && <div className="settings-backdrop" style={{ zIndex: 120 }} onClick={() => setLogSettings(false)}><section className="directory-settings" role="dialog" aria-label={label + " 日志设置"} onClick={e => e.stopPropagation()}><div className="panel-title">日志设置<button aria-label="关闭日志设置" onClick={() => setLogSettings(false)}>×</button></div><label>日志类型<select value={logMode} onChange={e => setLogMode(e.target.value)}><option value="none">不记录</option><option value="printable">记录可打印输出</option><option value="all">记录所有输出（含控制序列）</option></select></label><label>写入方式<select value={append ? 'append' : 'overwrite'} onChange={e => setAppend(e.target.value === 'append')}><option value="append">追加日志文件</option><option value="overwrite">覆盖日志文件</option></select></label><button className="primary" onClick={async () => { try { const file = await recording(logMode, append); setLogFile(file || ''); setLogApplied(logMode === 'none' ? '已停止记录' : file ? '已应用日志设置' : '已应用，收到可记录的输出后创建日志'); } catch (error) { setLogApplied(String(error)); } }}>应用</button>{logFile && <><span title={logFile}>记录中：{logFile}</span><button onClick={async () => { try { await recording('none', true); setLogMode('none'); setLogFile(''); setLogApplied('已停止记录'); } catch (error) { setLogApplied(String(error)); } }}>停止记录</button></>}{logApplied && <p role="status">{logApplied}</p>}<p className="hint">自动保存到下载目录 {protocol}/日期/{isSsh ? '连接名称与主机' : '车号、设备号或直连名称与地址'}/，收到可记录的输出后为当前会话创建日志，清屏不影响记录。覆盖仅清空当前会话日志。</p></section></div>}
     {isSsh && sshStatusSlot && createPortal(<span className={`connection-status telnet-connection-status${connected && sshConnection ? ' connected' : busy || sshConnecting ? ' connecting' : ''}`} role="status" aria-label="SSH 终端状态" title={sshConnection ? status : '未连接'}>{sshConnecting ? '连接中…' : sshConnection ? status : '未连接'}</span>, sshStatusSlot)}

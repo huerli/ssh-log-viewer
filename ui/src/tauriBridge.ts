@@ -178,6 +178,7 @@ const METHODS = [
   'webTelnetSetPeriodicSend',
   'telnetRecording',
   'telnetSaveOutput',
+  'confirmTelnetNodeDelete',
   'telnetConnect',
   'telnetWrite',
   'telnetClose',

@@ -126,14 +126,6 @@ small,.hint{color:var(--muted)}
 .panel-title span{color:var(--muted);font-size:10px;letter-spacing:1px}
 .ssh-connection>.panel-title{margin-bottom:8px}
 .ssh-connection>select{font-size:12px;padding:5px 26px 5px 8px;height:32px}
-.connection-form{margin-top:8px;display:flex;flex-direction:column;gap:7px}
-.connection-form label{font-size:11px;color:var(--muted);display:grid;grid-template-columns:56px minmax(0,1fr);align-items:center;gap:6px}
-.connection-form input:not([type=checkbox]),.connection-form select{width:100%;height:28px;padding:4px 7px;font-size:12px}
-.connection-form button{padding:5px 8px;font-size:12px}
-.connection-form .host-fields label{display:flex;flex-direction:column;align-items:stretch;gap:3px}
-.connection-form .inline input{width:0}
-.connection-form .hint{line-height:1.4}
-.host-fields{display:grid;grid-template-columns:1fr 64px;gap:8px}
 .inline{display:flex;align-items:center;gap:6px}
 .inline input{flex:1;width:0}
 .hint{font-size:10px;line-height:1.6}
@@ -243,7 +235,6 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 .error-banner{display:flex;align-items:center;justify-content:space-between;background:var(--danger-bg);color:var(--danger);padding:8px 14px;font-size:12px}
 .error-banner button{border:0;background:transparent;padding:0 5px;color:var(--danger)}
 .side-hint{padding:0 12px}
-.connection-form label.remember-password{display:flex;flex-direction:row;align-items:center;gap:6px;font-size:11px;color:var(--text)}
 .filter-bar{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:8px 15px;background:var(--selected);border-bottom:1px solid var(--border);font-size:12px}
 .filter-bar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .filter-bar button{font-size:11px;padding:4px 8px;flex-shrink:0}
@@ -287,19 +278,10 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 .batch-actions{display:flex;gap:5px;margin-top:7px}
 .batch-actions button{flex:1;padding:5px 4px;font-size:11px}
 
-.jump-controls{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.connection-form .jump-controls label{display:flex;flex-direction:row;gap:5px;align-items:center;color:var(--text)}
-.jump-settings{max-height:90vh;overflow:auto}
-.jump-settings>label:not(.jump-enable){display:grid;grid-template-columns:120px minmax(0,1fr);align-items:center;gap:10px;margin-top:10px}
-.jump-settings .jump-enable{display:flex;align-items:center;gap:6px}
-.jump-settings input,.jump-settings select{font-size:12px;padding:6px 8px}
-.jump-settings .inline{margin-top:0}
-.jump-hint{word-break:break-word}
 
 .connection-mode{display:flex;gap:10px;margin-bottom:9px;font-size:11px;color:var(--text)}
 .connection-mode label{display:flex;gap:4px;align-items:center;white-space:nowrap}
 .connection-mode input{margin:0;accent-color:var(--accent)}
-.jump-controls select{flex:1;min-width:0;width:0}
 
 .settings-error{color:var(--danger);font-size:12px;line-height:1.6}
 
@@ -360,17 +342,7 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 .connection-actions>.primary{flex:1}
 .connection-settings-toggle{margin-left:auto}
 .connection-settings-toggle.active{background:var(--selected);border-color:var(--accent-text);color:var(--accent-text)}
-.connection-form{padding:10px;border:1px solid var(--border);border-radius:7px;background:var(--tint);max-height:50vh;overflow:auto;flex-shrink:0}
-.connection-settings-heading{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:600;margin-bottom:3px}
-.connection-settings-heading span{font-size:10px;font-weight:400;color:var(--muted)}
-.connection-form .connection-mode{margin:0 0 3px;flex-wrap:wrap}
-.connection-form .connection-mode label{display:flex;gap:4px;color:var(--text)}
-.connection-form .hint{margin:0}
-.connection-form .save-connection{align-self:stretch;margin-top:3px}
 
-.connection-config-actions{display:flex;gap:6px;margin-top:3px}
-.connection-config-actions button{flex:1}
-.connection-config-actions .save-connection{margin-top:0}
 .danger-button{color:var(--danger)}
 
 .telnet-overlay { position: fixed; inset: 0; z-index: 90; background: var(--bg, #f5f7fa); }
@@ -491,17 +463,11 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 
 .telnet-sidebar .telnet-controls label > input:not([type=checkbox]), .telnet-sidebar .telnet-controls label > select { flex: 1; min-width: 0; width: 0; }
 
-.telnet-connection-settings { max-height: 85vh; overflow: auto; }
-.telnet-connection-settings > label { display: grid; gap: 6px; }
-.telnet-connection-settings > label > input,
-.telnet-connection-settings > label > select { width: 100%; min-width: 0; box-sizing: border-box; }
 .telnet-sidebar .telnet-controls > select { width: 100%; min-width: 0; }
 .telnet-connection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; width: 100%; }
 .telnet-connection-actions > button { flex: 1 0 auto; padding: 5px 3px; font-size: 11px; white-space: nowrap; }
 .telnet-sidebar .telnet-connection-actions > label { width: auto; flex: 0 0 auto; gap: 3px; font-size: 11px; white-space: nowrap; }
 
-.telnet-connection-settings > label.web-remember-password { display: flex; align-items: center; gap: 6px; }
-.web-remember-password input[type=checkbox] { width: 16px; flex: none; }
 
 .device-search-results { display: grid; width: 100%; max-height: 180px; overflow-y: auto; overflow-x: hidden; gap: 4px; padding-right: 2px; }
 .device-search-results button { width: 100%; min-width: 0; text-align: left; display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 6px 8px; }
@@ -555,8 +521,6 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 .jump-source-picker label{display:flex;flex-direction:column;gap:8px;font-size:12px}
 .jump-source-picker select{width:100%;min-width:0}
 .jump-source-picker small{display:block;margin-top:8px;line-height:1.6}
-.connection-target-title{padding:12px 0 4px;font-size:12px;font-weight:600;border-top:1px solid var(--border);margin-top:12px}
-.connection-target-title small{display:block;font-weight:400;color:var(--muted);line-height:1.6;margin-top:5px}
 /* Keep the active command editor outside the scrolling command list. */
 .command-config-dialog{display:flex;flex-direction:column;gap:12px;max-height:90vh;overflow:auto}
 .command-config-dialog>.panel-title,.command-config-dialog>.command-inline-editor,.command-config-dialog>form,.command-config-dialog>.inline,.command-config-dialog>small{flex-shrink:0}

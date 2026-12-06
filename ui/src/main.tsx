@@ -1,3 +1,4 @@
+import { appendTelnetNodes, uniqueTransferName, readDirectNodes, readWebNodes, type DirectNode as DirectTelnetNode, type WebNode as WebTelnetNode } from './telnetNodes';
 import { migrateLegacyLocalStorage, useNativeFileDrop } from './tauriBridge';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -7,6 +8,8 @@ import { themes, resolveTheme, type ThemeId } from './themes';
 import './style.css';
 import { SessionContext, useSession, useViewer, slotId, telnetEndpoint, sshEndpoint, type SessionSeed } from './session-context';
 import { TerminalPage } from './TerminalPage';
+import { NodeEditor } from './NodeEditor';
+import { JumpNodeEditor, SshTargetFields, emptyJump, emptySsh } from './SshNodeEditor';
 import { SqliteViewer } from './SqliteViewer';
 import { CaptureViewer } from './CaptureViewer';
 import { UpdateControl } from './UpdateControl';
@@ -17,30 +20,15 @@ import { defaultLogFont, logLineHeight, resultLineHeight, logFontFamily } from '
 
 
 const defaultLogDirectory = '/system/log';
-const defaultJump: JumpProfile = { enabled: false, host: '', port: 22, username: '', auth: 'password', keyPath: '', password: '', passphrase: '', rememberPassword: true };
-const initial: Profile = { name: '', host: '', port: 22, username: '', auth: 'password', keyPath: '', password: '', passphrase: '', rememberPassword: true };
 const size = (bytes = 0) => bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 const join = (directory: string, name: string) => `${directory.replace(/\/$/, '')}/${name}`;
 const searchHistoryKey = 'ssh-log-viewer.search-history';
+const sshNodesChanged = 'ssh-nodes-changed';
+function notifySshNodesChanged() { window.dispatchEvent(new Event(sshNodesChanged)); }
 type TransferJump = { name?: string; enabled: boolean; host: string; port: number; username: string; auth: string; keyPath: string; rememberPassword: boolean };
 type TransferProfile = { name: string; host: string; port: number; username: string; auth: string; keyPath: string; rememberPassword: boolean; jumpName?: string; jump?: TransferJump };
-type DirectTelnetNode = { id: string; name: string; host: string; port: number };
-type WebTelnetNode = { id: string; name: string; address: string; username: string; rememberPassword?: boolean };
 type ConnectionTransfer = { format: 'ssh-log-viewer-connection-config'; version: 1; exportedAt: string; sshProfiles: TransferProfile[]; sshJumpProfiles: TransferJump[]; directTelnetNodes: Omit<DirectTelnetNode, 'id'>[]; webTelnetNodes: Omit<WebTelnetNode, 'id'>[] };
 const connectionTransferFormat = 'ssh-log-viewer-connection-config' as const;
-function storedArray<T>(key: string, guard: (value: unknown) => value is T): T[] {
-  try { const value: unknown = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(value) ? value.filter(guard) : []; } catch { return []; }
-}
-function isDirectTelnetNode(value: unknown): value is DirectTelnetNode {
-  if (!value || typeof value !== 'object') return false;
-  const node = value as Record<string, unknown>;
-  return typeof node.id === 'string' && typeof node.name === 'string' && typeof node.host === 'string' && !!node.host.trim() && Number.isInteger(node.port) && Number(node.port) >= 1 && Number(node.port) <= 65535;
-}
-function isWebTelnetNode(value: unknown): value is WebTelnetNode {
-  if (!value || typeof value !== 'object') return false;
-  const node = value as Record<string, unknown>;
-  return typeof node.id === 'string' && typeof node.name === 'string' && typeof node.address === 'string' && !!node.address.trim() && typeof node.username === 'string' && !!node.username.trim();
-}
 function exportJump(value: Partial<JumpProfile>): TransferJump {
   return { ...(value.name ? { name: String(value.name) } : {}), enabled: Boolean(value.enabled), host: String(value.host || ''), port: Number(value.port || 22), username: String(value.username || ''), auth: String(value.auth || 'password'), keyPath: String(value.keyPath || ''), rememberPassword: Boolean(value.rememberPassword) };
 }
@@ -100,12 +88,6 @@ function parseConnectionTransfer(value: unknown): ConnectionTransfer {
     return { name: typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 200) : '', address: transferString(item.address, `Telnet Web 节点 ${index + 1}地址`), username: transferString(item.username, `Telnet Web 节点 ${index + 1}用户名`), rememberPassword: Boolean(item.rememberPassword) };
   });
   return { format: connectionTransferFormat, version: 1, exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt : '', sshProfiles: profiles, sshJumpProfiles: jumps, directTelnetNodes, webTelnetNodes };
-}
-function uniqueTransferName(value: string, used: Set<string>): string {
-  const base = value.trim() || '导入配置';
-  let candidate = base, suffix = 2;
-  while (used.has(candidate)) candidate = `${base} (${suffix++})`;
-  used.add(candidate); return candidate;
 }
 function readSearchHistory(): string[] {
   try {
@@ -590,15 +572,13 @@ function App({ seed, theme, setTheme, restoreTheme }: {
   const [fontDraft, setFontDraft] = useState(defaultLogFont);
   const [fontSettings, setFontSettings] = useState(false);
   const [fontSaving, setFontSaving] = useState(false);
-  const [profile, setProfile] = useState<Profile>(seed?.kind === 'ssh' ? seed.profile : initial);
-  const [jumpSettings, setJumpSettings] = useState(false);
-  const [connectionSettings, setConnectionSettings] = useState(false);
+  const [profile, setProfile] = useState<Profile>(seed?.kind === 'ssh' ? seed.profile : emptySsh);
+  const [jumpPrompt, setJumpPrompt] = useState<{ target: Profile; id: string; jump: JumpProfile; error?: string } | null>(null);
+  const [sshEditor, setSshEditor] = useState<{ id: string; draft: Profile; hint?: string } | null>(null);
   const [jumpProfiles, setJumpProfiles] = useState<JumpProfile[]>([]);
-  const jumpLoadToken = useRef(0);
-  const jumpConfig = { ...defaultJump, ...profile.jump };
-  const updateJump = (fields: Partial<JumpProfile>) => { jumpLoadToken.current++; setProfile(p => ({ ...p, jumpName: fields.enabled !== undefined ? p.jumpName : undefined, jump: { ...defaultJump, ...p.jump, ...fields } })); };
   const [profiles, setProfiles] = useState<Profile[]>([]);
-  const [selectedProfile, setSelectedProfile] = useState('');
+  const [selectedProfile, setSelectedProfile] = useState(seed?.kind === 'ssh' ? seed.profile.name : '');
+  const [loadingProfile, setLoadingProfile] = useState('');
   const profileLoadToken = useRef(0);
   const [connection, setConnection] = useState('');
   const [connecting, setConnecting] = useState(false);
@@ -710,6 +690,21 @@ function App({ seed, theme, setTheme, restoreTheme }: {
   const fail = (e: unknown) => setError((e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
   const run = async (work: () => Promise<unknown>) => { setError(''); try { await work(); } catch (e) { fail(e); } };
 
+  useEffect(() => {
+    if (!session.active || !settingsReady) return;
+    let revision = 0;
+    async function refreshNodes() {
+      const token = ++revision;
+      try {
+        const updated = await api.settings();
+        if (token === revision) { setProfiles(updated.profiles); setJumpProfiles(updated.jumpProfiles); }
+      } catch (cause) { if (token === revision) fail(cause); }
+    }
+    void refreshNodes();
+    window.addEventListener(sshNodesChanged, refreshNodes);
+    return () => { revision++; window.removeEventListener(sshNodesChanged, refreshNodes); };
+  }, [api, session.active, settingsReady]);
+
   const [configExporting, setConfigExporting] = useState(false);
   const configExportLock = useRef(false);
   async function exportConnectionConfig() {
@@ -723,8 +718,8 @@ function App({ seed, theme, setTheme, restoreTheme }: {
         exportedAt: new Date().toISOString(),
         sshProfiles: settings.profiles.map(exportProfile),
         sshJumpProfiles: settings.jumpProfiles.map(exportJump),
-        directTelnetNodes: storedArray<DirectTelnetNode>('direct-telnet-nodes', isDirectTelnetNode).map(({ id: _id, ...node }) => node),
-        webTelnetNodes: storedArray<WebTelnetNode>('web-telnet-nodes', isWebTelnetNode).map(({ id: _id, ...node }) => node),
+        directTelnetNodes: readDirectNodes().map(({ id: _id, ...node }) => node),
+        webTelnetNodes: readWebNodes().map(({ id: _id, ...node }) => node),
       };
       const saved = await api.exportJsonConfig(`ssh-log-viewer-connections-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(payload, null, 2));
       if (!saved) { setConnectionTransferMessage('已取消导出'); return; }
@@ -739,79 +734,114 @@ function App({ seed, theme, setTheme, restoreTheme }: {
     const usedProfiles = new Set(current.profiles.map(item => item.name));
     const usedJumps = new Set(current.jumpProfiles.map(item => item.name || ''));
     const jumpNames = new Map<string, string>();
-    for (const jump of transfer.sshJumpProfiles) {
-      const originalName = jump.name!;
-      const name = uniqueTransferName(originalName, usedJumps);
-      jumpNames.set(originalName, name);
-      await api.saveJumpProfile({ ...jump, name });
-    }
-    for (const profile of transfer.sshProfiles) {
-      const name = uniqueTransferName(profile.name, usedProfiles);
-      const jumpName = profile.jumpName ? jumpNames.get(profile.jumpName) || (usedJumps.has(profile.jumpName) ? profile.jumpName : undefined) : undefined;
-      await api.saveProfile({ ...profile, name, ...(jumpName ? { jumpName } : {}), ...(!jumpName && profile.jump ? { jump: profile.jump } : {}) });
-    }
-    const direct = storedArray<DirectTelnetNode>('direct-telnet-nodes', isDirectTelnetNode);
-    const web = storedArray<WebTelnetNode>('web-telnet-nodes', isWebTelnetNode);
-    localStorage.setItem('direct-telnet-nodes', JSON.stringify([...direct, ...transfer.directTelnetNodes.map(node => ({ ...node, id: crypto.randomUUID(), name: node.name || `${node.host}:${node.port}` }))]));
-    localStorage.setItem('web-telnet-nodes', JSON.stringify([...web, ...transfer.webTelnetNodes.map(node => ({ ...node, id: crypto.randomUUID(), name: node.name || node.address }))]));
-    window.dispatchEvent(new Event('connection-config-imported'));
-    const updated = await api.settings();
-    setProfiles(updated.profiles); setJumpProfiles(updated.jumpProfiles);
+    try {
+      for (const jump of transfer.sshJumpProfiles) {
+        const originalName = jump.name!;
+        const name = uniqueTransferName(originalName, usedJumps);
+        jumpNames.set(originalName, name);
+        await api.saveJumpProfile({ ...jump, name }, '');
+      }
+      for (const profile of transfer.sshProfiles) {
+        const name = uniqueTransferName(profile.name, usedProfiles);
+        const jumpName = profile.jumpName ? jumpNames.get(profile.jumpName) || (usedJumps.has(profile.jumpName) ? profile.jumpName : undefined) : undefined;
+        await api.saveProfile({ ...profile, name, ...(jumpName ? { jumpName } : {}), ...(!jumpName && profile.jump ? { jump: profile.jump } : {}) }, '');
+      }
+    } finally { notifySshNodesChanged(); }
+    await appendTelnetNodes(transfer.directTelnetNodes, transfer.webTelnetNodes);
     setConnectionTransferMessage(`已追加导入 ${transfer.sshProfiles.length} 个 SSH 连接、${transfer.directTelnetNodes.length + transfer.webTelnetNodes.length} 个 Telnet 节点；密码和令牌未导入，请重新填写`);
   }
 
-  async function selectJump(name: string) {
-    profileLoadToken.current++;
-    const token = ++jumpLoadToken.current;
-    if (!name) { setProfile(p => ({ ...p, jumpName: undefined, jump: { ...defaultJump, name: '', enabled: Boolean(p.jump?.enabled) } })); return; }
-    const loaded = await api.loadJumpProfile(name);
-    if (token === jumpLoadToken.current) setProfile(p => ({ ...p, jumpName: name, jump: { ...defaultJump, ...loaded, enabled: Boolean(p.jump?.enabled) } }));
-  }
-  async function importServerAsJump(name: string) {
-    if (!name) return;
-    const token = ++jumpLoadToken.current;
-    const loaded = await api.importServerAsJump(name);
-    if (token !== jumpLoadToken.current) return;
-    setProfile(p => ({ ...p, jumpName: undefined, jump: { ...defaultJump, ...loaded, enabled: true } }));
-  }
-  async function saveJumpCurrent() {
-    const name = (jumpConfig.name || '').trim();
-    const updated = await api.saveJumpProfile({ ...jumpConfig, name });
-    setJumpProfiles(updated);
-    setProfile(p => ({ ...p, jumpName: name, jump: { ...p.jump, ...updated.find(item => item.name === name)!, password: p.jump?.password || '', enabled: Boolean(p.jump?.enabled) } }));
+  function openSshEditor(draft: Profile, hint?: string) {
+    const id = profiles.some(p => p.name === draft.name) ? draft.name : '';
+    setSshEditor({ id, draft, hint });
   }
   async function selectProfile(name: string) {
-    jumpLoadToken.current++;
     const token = ++profileLoadToken.current;
-    setSelectedProfile(name);
-    if (!name) { setProfile(initial); setConnectionSettings(true); return; }
-    const metadata = profiles.find(item => item.name === name);
-    if (metadata) setProfile({ ...initial, ...metadata, password: '' });
-    const loaded = await api.loadProfile(name);
-    if (token === profileLoadToken.current) setProfile({ ...initial, ...loaded });
+    setLoadingProfile(name);
+    try {
+      const loaded = await api.loadProfile(name);
+      if (token === profileLoadToken.current) { setSelectedProfile(name); setProfile({ ...emptySsh, ...loaded }); }
+    } finally {
+      if (token === profileLoadToken.current) setLoadingProfile('');
+    }
   }
-  async function saveCurrentProfile(value = profile) {
-    const name = value.name || value.host;
-    const updated = await api.saveProfile({ ...value, name });
-    setProfiles(updated); setSelectedProfile(name); setProfile(p => { const saved = updated.find(item => item.name === name); return { ...p, ...saved, name, jump: saved?.jump ? { ...p.jump, ...saved.jump } : p.jump }; });
+  async function saveCurrentProfile(value: Profile, editingId: string) {
+    const name = value.name.trim() || value.host.trim();
+    if (!name || !value.host.trim() || !value.username.trim()) throw new Error('主机和用户名不能为空');
+    const submitted = { ...value, name };
+    const updated = await api.saveProfile(submitted, editingId);
+    const saved = updated.find(item => item.name === name);
+    const active = { ...submitted, ...saved, jump: saved?.jump ? { ...submitted.jump, ...saved.jump } : submitted.jump };
+    profileLoadToken.current++;
+    setLoadingProfile('');
+    setProfiles(updated); setSelectedProfile(name); setProfile(active);
+    if (editingId && lastSshProfile.current?.name === editingId) lastSshProfile.current = active;
+    notifySshNodesChanged();
   }
-  async function deleteCurrentProfile() {
-    const updated = await api.deleteProfile(selectedProfile);
-    if (!updated) return;
-    profileLoadToken.current++; jumpLoadToken.current++;
-    setProfiles(updated); setSelectedProfile(''); setProfile(initial);
+  async function deleteCurrentProfile(id: string) {
+    const updated = await api.deleteProfile(id);
+    if (!updated) return false;
+    profileLoadToken.current++;
+    setLoadingProfile('');
+    setProfiles(updated);
+    if (id === selectedProfile) { setSelectedProfile(''); setProfile(emptySsh); }
     setMessage('连接配置已删除');
+    notifySshNodesChanged();
+    return true;
   }
-  async function deleteCurrentJump() {
-    const name = profile.jumpName;
-    if (!name) return;
-    const updated = await api.deleteJumpProfile(name);
-    if (!updated) return;
-    profileLoadToken.current++; jumpLoadToken.current++;
+  async function saveJump(draft: JumpProfile, editingId: string) {
+    const name = draft.name?.trim() || '';
+    if (!name || !draft.host.trim() || !draft.username.trim()) throw new Error('跳板机名称、主机和用户名不能为空');
+    const updated = await api.saveJumpProfile({ ...draft, name }, editingId);
+    const metadata = updated.find(item => item.name === name);
+    const saved = { ...draft, ...metadata, name };
+    setJumpProfiles(updated);
+    if (editingId) {
+      const updateReference = (p: Profile, jump: JumpProfile) => p.jumpName === editingId
+        ? { ...p, jumpName: name, jump: { ...jump, enabled: Boolean(p.jump?.enabled) } }
+        : p;
+      if (metadata) setProfiles(items => items.map(p => updateReference(p, metadata)));
+      setProfile(p => updateReference(p, saved));
+      if (lastSshProfile.current) lastSshProfile.current = updateReference(lastSshProfile.current, saved);
+    }
+    notifySshNodesChanged();
+    return saved;
+  }
+  async function associateJump(target: Profile, jump: JumpProfile) {
+    try {
+      const current = await api.loadProfile(target.name, false);
+      const sameLogin = sshEndpoint({ ...current, jump: undefined }) === sshEndpoint({ ...target, jump: undefined });
+      const linked = { ...current, jumpName: jump.name, jump: { ...jump, enabled: true } };
+      if (sameLogin) {
+        if (!linked.rememberPassword && !linked.password) linked.password = target.password;
+        linked.passphrase = target.passphrase;
+      }
+      if (current.jumpName !== jump.name || !current.jump?.enabled) {
+        await saveCurrentProfile(linked, current.name);
+      } else {
+        setProfile(linked); setSelectedProfile(current.name);
+        if (lastSshProfile.current?.name === current.name) lastSshProfile.current = linked;
+      }
+    } catch (cause) {
+      const error = `跳板机已保存，未能关联到目标“${target.name}”。${String(cause)}`;
+      setJumpPrompt({ target, id: jump.name!, jump, error });
+      throw new Error(error);
+    }
+  }
+  async function deleteCurrentJump(id: string) {
+    const updated = await api.deleteJumpProfile(id);
+    if (!updated) return false;
+    const removeReference = (p: Profile) => p.jumpName === id
+      ? { ...p, jumpName: undefined, jump: { ...emptyJump, enabled: Boolean(p.jump?.enabled) } }
+      : p;
     setProfiles(updated.profiles); setJumpProfiles(updated.jumpProfiles);
-    setProfile(p => ({ ...p, jumpName: undefined, jump: { ...defaultJump, enabled: Boolean(p.jump?.enabled) } }));
+    setProfile(removeReference);
+    if (lastSshProfile.current) lastSshProfile.current = removeReference(lastSshProfile.current);
     setMessage('跳板机配置已删除');
+    notifySshNodesChanged();
+    return true;
   }
+  const jumpLibrary = { profiles, jumpProfiles, saveJump, removeJump: connecting ? undefined : deleteCurrentJump };
   function sameWord(a: string, b: string) { return sensitive ? a === b : a.toLocaleLowerCase() === b.toLocaleLowerCase(); }
   function highlightWord(text: string) {
     setExtraHighlights(previous => previous.some(word => sameWord(word, text)) ? previous : [...previous.slice(-31), text]);
@@ -967,7 +997,10 @@ function App({ seed, theme, setTheme, restoreTheme }: {
   }
   useEffect(() => {
     if (!api) return;
-    api.settings().then(async s => { if (session.id === 'default') restoreTheme(resolveTheme(s.theme)); setFeatureEnabled({ ssh: s.sshEnabled !== false, telnet: s.telnetEnabled !== false }); if (!historyTouched.current) { if (s.searchHistory !== undefined) { searchHistoryRef.current = s.searchHistory; setSearchHistory(s.searchHistory); } else if (searchHistoryRef.current.length) await api.saveSearchHistory(searchHistoryRef.current); } if (s.version !== __APP_VERSION__) setError('界面与后台版本不一致，请关闭旧窗口并重新启动工具'); setDirectories(s.directories); setFont(s.logFont || defaultLogFont); setProfiles(s.profiles); setJumpProfiles(s.jumpProfiles); if (s.localPaths?.length) { setExtractedPaths(s.localPaths); setSearchScope('extracted'); } const name = s.profiles.find(p => p.name === s.selectedProfile)?.name || s.profiles[0]?.name; if (seed?.kind !== 'ssh') { if (name) await selectProfile(name); else if (s.selectedJump) await selectJump(s.selectedJump); } setSettingsReady(true); }).catch(fail);
+    api.settings().then(async s => { if (session.id === 'default') restoreTheme(resolveTheme(s.theme)); setFeatureEnabled({ ssh: s.sshEnabled !== false, telnet: s.telnetEnabled !== false }); if (!historyTouched.current) { if (s.searchHistory !== undefined) { searchHistoryRef.current = s.searchHistory; setSearchHistory(s.searchHistory); } else if (searchHistoryRef.current.length) await api.saveSearchHistory(searchHistoryRef.current); } if (s.version !== __APP_VERSION__) setError('界面与后台版本不一致，请关闭旧窗口并重新启动工具'); setDirectories(s.directories); setFont(s.logFont || defaultLogFont); setProfiles(s.profiles); setJumpProfiles(s.jumpProfiles); if (s.localPaths?.length) { setExtractedPaths(s.localPaths); setSearchScope('extracted'); } const name = s.profiles.find(p => p.name === s.selectedProfile)?.name || s.profiles[0]?.name; if (seed?.kind !== 'ssh') { if (name) await selectProfile(name); else if (s.selectedJump) {
+        const jump = await api.loadJumpProfile(s.selectedJump, false);
+        setProfile(p => ({ ...p, jumpName: s.selectedJump, jump: { ...emptyJump, ...jump, enabled: false } }));
+      } } setSettingsReady(true); }).catch(fail);
     return api.onEvent(e => {
       if (opening.current && ['ready', 'document-error', 'cache-progress', 'index-progress'].includes(e.type)) pendingEvents.current.push(e);
       else processEvent(e);
@@ -1182,8 +1215,28 @@ function App({ seed, theme, setTheme, restoreTheme }: {
     return { visibleEntries, patternError, matchedFileCount, matchedArchiveCount };
   }, [browseEntries, activePattern]);
   async function connectSsh(target: Profile) {
-    if (sshConnectLock.current || disconnecting) return;
-    if (!featureEnabled.ssh) return; if (!target.host.trim() || !target.username.trim() || (target.auth === 'password' && !target.password && !target.hasPassword) || (target.auth === 'key' && !target.keyPath)) { setConnectionSettings(true); setError('请在连接设置中补全主机、用户名和认证信息。'); return; } if (target.jump?.enabled && (target.jump.auth === 'password' || !target.jump.auth) && !target.jump.password && !target.jump.hasPassword) { setJumpSettings(true); setError('请在“跳板机密码”中输入登录密码，再保存并使用。连接设置中的密码用于目标机器。'); return; } if (session.beforeConnect({ kind: 'ssh', profile: target })) return; session.title(`SSH · ${target.name || target.host}`); lastSshProfile.current = target; sshConnectLock.current = true; setConnecting(true); searchToken.current = ''; setFiltering(false); setSearching(false); setFilter(null); setContextMenu(null); setDoc(null); docRef.current = null; setConnection(''); try { const c = await api.connect(target); setConnection(c.name); setConnectionSettings(false); await saveCurrentProfile(target); setProfile(p => ({ ...p, password: p.rememberPassword ? p.password : '', passphrase: '', jump: p.jump ? { ...p.jump, password: p.jump.rememberPassword ? p.jump.password : '', passphrase: '' } : undefined })); await list(defaultLogDirectory); await showTerminal('ssh'); } finally { sshConnectLock.current = false; setConnecting(false); }
+    if (sshConnectLock.current || disconnecting || !featureEnabled.ssh) return;
+    if (!target.host.trim() || !target.username.trim() || (target.auth === 'password' && !target.password && !target.hasPassword) || (target.auth === 'key' && !target.keyPath)) {
+      openSshEditor(target, '请补全目标服务器的主机、用户名和认证信息，再连接。');
+      return;
+    }
+    if (target.jump?.enabled && (target.jump.auth === 'password' || !target.jump.auth) && !target.jump.password && !target.jump.hasPassword) {
+      setJumpPrompt({ target, id: target.jumpName || '', jump: { ...emptyJump, ...target.jump } });
+      return;
+    }
+    if (session.beforeConnect({ kind: 'ssh', profile: target })) return;
+    session.title(`SSH · ${target.name || target.host}`);
+    lastSshProfile.current = target;
+    sshConnectLock.current = true;
+    setConnecting(true); searchToken.current = ''; setFiltering(false); setSearching(false);
+    setFilter(null); setContextMenu(null); setDoc(null); docRef.current = null; setConnection('');
+    try {
+      const c = await api.connect(target);
+      setConnection(c.name);
+      setProfile(p => ({ ...p, password: p.rememberPassword ? p.password : '', passphrase: '', jump: p.jump ? { ...p.jump, password: p.jump.rememberPassword ? p.jump.password : '', passphrase: '' } : undefined }));
+      await showTerminal('ssh');
+      await list(defaultLogDirectory);
+    } finally { sshConnectLock.current = false; setConnecting(false); }
   }
   const selectedEntry = useMemo(() => selectedFile ? browseEntries.find(entry => join(browseDirectory, entry.name) === selectedFile) : undefined, [browseEntries, browseDirectory, selectedFile]);
   const canExtractSelection = Boolean(selectedEntry && !selectedEntry.directory && /\.(gz|zip|tgz|tar)$/i.test(selectedEntry.name));
@@ -1248,30 +1301,22 @@ function App({ seed, theme, setTheme, restoreTheme }: {
       <aside id={leftPanelId} className="left-panel" aria-label="连接与文件" hidden={!hasLeftPanel}>
         {(featureEnabled.ssh || featureEnabled.telnet) && <section className="connections-panel" aria-label="连接">
         {featureEnabled.ssh && <div className="ssh-connection"><div className="panel-title ssh-panel-title">SSH <span id={slotId(session.id, "ssh-status-slot")} /></div>
-        <select aria-label="已保存连接" disabled={!featureEnabled.ssh} value={selectedProfile} onChange={e => void run(() => selectProfile(e.target.value))}>
-          <option value="">新建连接…</option>
+        <select aria-label="已保存连接" disabled={!featureEnabled.ssh || connecting} value={loadingProfile || selectedProfile ? 'profile:' + (loadingProfile || selectedProfile) : ''} onChange={e => {
+          const value = e.target.value;
+          if (value === 'new') openSshEditor(emptySsh);
+          else void run(() => selectProfile(value.slice(8)));
+        }}>
+          <option value="" disabled>选择 SSH 连接…</option>
+          <option value="new">新增节点…</option>
+          {selectedProfile && !profiles.some(p => p.name === selectedProfile) && <option value={'profile:' + selectedProfile} disabled>当前会话 · {selectedProfile}</option>}
           {[false, true].map(viaJump => {
             const group = profiles.filter(p => !!p.jump?.enabled === viaJump);
             return group.length > 0 && <optgroup key={String(viaJump)} label={viaJump ? '跳板连接' : '直连'}>
-              {group.map(p => <option key={p.name} value={p.name}>{p.jump?.enabled ? '【跳板连接】' : '【直连】'}{p.name} · {p.username}@{p.host}:{p.port}{p.jump?.enabled ? ` · 经 ${p.jumpName || p.jump.name || p.jump.host}` : ''}</option>)}
+              {group.map(p => <option key={p.name} value={'profile:' + p.name}>{p.jump?.enabled ? '【跳板连接】' : '【直连】'}{p.name} · {p.username}@{p.host}:{p.port}{p.jump?.enabled ? ` · 经 ${p.jumpName || p.jump.name || p.jump.host}` : ''}</option>)}
             </optgroup>;
           })}
         </select>
-        <div className="connection-actions"><button ref={connectButton} className="primary" disabled={!featureEnabled.ssh || connecting || disconnecting} onClick={() => void run(() => connectSsh(profile))}>{connecting ? '连接中…' : '连接'}</button>{connecting && <button onClick={() => void run(() => api.disconnect())}>取消连接</button>}{connection && <button disabled={disconnecting} onClick={() => void run(async () => { setDisconnecting(true); try { await api.disconnect(); } finally { setConnection(''); setDoc(null); docRef.current = null; setEntries([]); setDisconnecting(false); } })}>{disconnecting ? '断开中…' : '断开'}</button>}<button className={`connection-settings-toggle ${connectionSettings ? 'active' : ''}`} aria-expanded={connectionSettings} aria-controls="connection-settings" onClick={() => setConnectionSettings(value => !value)}>⚙ 设置</button></div>
-        {connectionSettings && <div id="connection-settings" className="connection-form" role="region" aria-label="连接设置">
-          <div className="connection-settings-heading">连接设置 <span>目标服务器与认证</span></div>
-          <div className="connection-mode" role="radiogroup" aria-label="连接方式"><label><input type="radio" name="connection-mode" aria-label="本地连接" checked={!jumpConfig.enabled} onChange={() => updateJump({ enabled: false })} />直接连接</label><label><input type="radio" name="connection-mode" aria-label="通过跳板机连接" checked={jumpConfig.enabled} onChange={() => { jumpLoadToken.current++; setProfile(p => ({ ...p, host: '127.0.0.1', port: 2223, username: 'root', auth: 'password', password: '', hasPassword: false, passphrase: '', jump: { ...defaultJump, ...p.jump, enabled: true } })); }} />通过跳板机连接</label></div>
-          {jumpConfig.enabled && <div className="jump-source-picker"><label>通过哪台服务器连接<select aria-label="选择跳板机" value={profile.jumpName ? 'jump:' + profile.jumpName : profile.jump?.name && profiles.some(item => item.name === profile.jump?.name) ? 'server:' + profile.jump.name : ''} onChange={e => { const value = e.target.value; if (value === '__manual__') { setJumpSettings(true); return; } void run(() => value.startsWith('server:') ? importServerAsJump(value.slice(7)) : selectJump(value.slice(5))); }}><option value="" disabled>选择已保存的服务器…</option><optgroup label="已保存服务器">{profiles.map(item => <option key={item.name} value={'server:' + item.name}>{item.name} · {item.host}:{item.port}</option>)}</optgroup>{jumpProfiles.length > 0 && <optgroup label="已有跳板机">{jumpProfiles.map(item => <option key={item.name} value={'jump:' + item.name}>{item.name} · {item.host}:{item.port}</option>)}</optgroup>}<option value="__manual__">手动配置其他跳板机…</option></select></label><small className="hint">{jumpConfig.host ? `经 ${jumpConfig.host}:${jumpConfig.port} 连接下方目标服务器` : '自动复用所选服务器的账号和认证信息'}</small></div>}
-          <div className="connection-target-title">目标服务器{jumpConfig.enabled && <small>填写跳板机可访问的地址，反向隧道使用 127.0.0.1 和隧道端口</small>}</div>
-          <label>连接名称<input value={profile.name} placeholder="生产服务器" onChange={e => setProfile({ ...profile, name: e.target.value })} /></label>
-          <div className="host-fields"><label>主机<input value={profile.host} placeholder="192.168.1.100" onChange={e => setProfile({ ...profile, host: e.target.value })} /></label><label>端口<input type="number" value={profile.port} onChange={e => setProfile({ ...profile, port: +e.target.value })} /></label></div>
-          <label>用户名<input value={profile.username} placeholder="用户名" onChange={e => setProfile({ ...profile, username: e.target.value })} /></label>
-          <label>认证方式<select value={profile.auth} onChange={e => setProfile({ ...profile, auth: e.target.value })}><option value="password">密码</option><option value="key">私钥</option><option value="agent">SSH Agent</option></select></label>
-          {profile.auth === 'password' && <><label>密码<input type="password" value={profile.password} onChange={e => setProfile({ ...profile, password: e.target.value })} /></label><label className="remember-password"><input type="checkbox" checked={profile.rememberPassword ?? true} onChange={e => setProfile({ ...profile, rememberPassword: e.target.checked })} />保存密码</label></>}
-          {profile.auth === 'key' && <><label>私钥文件<div className="inline"><input value={profile.keyPath} onChange={e => setProfile({ ...profile, keyPath: e.target.value })} /><button onClick={() => void run(async () => { const p = await api.chooseKey(); if (p) setProfile({ ...profile, keyPath: p }); })}>选择</button></div></label><label>私钥口令<input type="password" value={profile.passphrase} onChange={e => setProfile({ ...profile, passphrase: e.target.value })} /></label></>}
-          <small className="hint">{profile.auth === 'password' ? '勾选后，保存配置或连接成功时加密保存密码。' : '私钥口令仅用于本次连接，不保存。'}</small>
-          <div className="connection-config-actions"><button className="danger-button" disabled={!selectedProfile || connecting} onClick={() => void run(deleteCurrentProfile)}>删除连接</button><button className="save-connection primary" onClick={() => void run(async () => { await saveCurrentProfile(); setMessage('连接配置已保存'); setConnectionSettings(false); })}>保存配置</button></div>
-        </div>}
+        <div className="connection-actions"><button ref={connectButton} className="primary" disabled={!featureEnabled.ssh || !!loadingProfile || connecting || disconnecting} onClick={() => void run(() => connectSsh(profile))}>{connecting ? '连接中…' : '连接'}</button>{connecting && <button onClick={() => void run(() => api.disconnect())}>取消连接</button>}{connection && <button disabled={disconnecting} onClick={() => void run(async () => { setDisconnecting(true); try { await api.disconnect(); } finally { setConnection(''); setDoc(null); docRef.current = null; setEntries([]); setDisconnecting(false); } })}>{disconnecting ? '断开中…' : '断开'}</button>}<button className="connection-settings-toggle" aria-haspopup="dialog" disabled={connecting || !!loadingProfile} onClick={() => openSshEditor(profile)}>⚙ 设置</button></div>
         </div>}
         <div id={slotId(session.id, "telnet-connection-slot")} className={featureEnabled.ssh ? undefined : 'standalone-telnet'} />
         </section>}
@@ -1319,7 +1364,17 @@ function App({ seed, theme, setTheme, restoreTheme }: {
       <DownloadedFiles panelId={rightPanelId} autoExpandPaths={autoExpandPaths} paths={downloadedPaths} directories={directories} selected={!doc?.remote ? doc?.name : undefined} disabled={openingState} onRefresh={refreshDownloadedFiles} onError={setError} onOpenFolder={folder => void run(async () => { const result = await api.selectLocalPath(folder); setLocalListing(result.listing); setLocalPathInput(result.listing.path); setFileSource('local'); setSearchScope('folder'); setSelectedFile(''); setFilePattern(''); setFilenameFromSelection(false); setSelectionListPattern(''); setMessage(`本地文件夹 · ${result.listing.entries.filter(entry => !entry.directory).length} 个文件`); })} onOpen={file => { setExtractedPaths([file]); void openLogFile(file, 'extracted', undefined, false, 'extracted'); }} />
 
     </div>
-    {jumpSettings && <div className="settings-backdrop" onClick={() => setJumpSettings(false)}><section className="directory-settings jump-settings" role="dialog" aria-label="跳板机配置" onClick={e => e.stopPropagation()}><div className="panel-title">跳板机配置<button aria-label="关闭跳板机配置" onClick={() => setJumpSettings(false)}>×</button></div><label>已保存跳板机<select aria-label="已保存跳板机" value={profile.jumpName || ''} onChange={e => void run(() => selectJump(e.target.value))}><option value="">新建跳板机…</option>{jumpProfiles.map(item => <option key={item.name} value={item.name}>{item.name} · {item.host}:{item.port}</option>)}</select></label><label>从已有服务器导入<select aria-label="从已有服务器导入" value="" onChange={e => void run(() => importServerAsJump(e.target.value))}><option value="">选择已保存的服务器…</option>{profiles.map(item => <option key={item.name} value={item.name}>{item.name} · {item.username}@{item.host}:{item.port}</option>)}</select></label><small className="hint">填入服务器地址及认证信息，确认后点击“保存并使用”。</small><label>跳板机名称<input aria-label="跳板机名称" placeholder="例如：办公室跳板机" value={jumpConfig.name || ''} onChange={e => updateJump({ name: e.target.value })} /></label><label>跳板机主机<input aria-label="跳板机主机" value={jumpConfig.host} onChange={e => updateJump({ host: e.target.value })} /></label><label>跳板机端口<input aria-label="跳板机端口" type="number" value={jumpConfig.port} onChange={e => updateJump({ port: Number(e.target.value) })} /></label><label>跳板机用户名<input aria-label="跳板机用户名" value={jumpConfig.username} onChange={e => updateJump({ username: e.target.value })} /></label><label>跳板机认证方式<select aria-label="跳板机认证方式" value={jumpConfig.auth} onChange={e => updateJump({ auth: e.target.value })}><option value="password">密码</option><option value="key">私钥</option><option value="agent">SSH Agent</option></select></label>{jumpConfig.auth === 'password' && <><label>跳板机密码<input aria-label="跳板机密码" type="password" value={jumpConfig.password || ''} onChange={e => updateJump({ password: e.target.value })} /></label><label className="jump-enable"><input type="checkbox" aria-label="保存跳板机密码" checked={jumpConfig.rememberPassword ?? true} onChange={e => updateJump({ rememberPassword: e.target.checked })} />保存跳板机密码</label></>}{jumpConfig.auth === 'key' && <><label>跳板机私钥<div className="inline"><input aria-label="跳板机私钥" value={jumpConfig.keyPath} onChange={e => updateJump({ keyPath: e.target.value })} /><button onClick={() => void run(async () => { const file = await api.chooseKey(); if (file) updateJump({ keyPath: file }); })}>选择私钥</button></div></label><label>跳板机私钥口令<input aria-label="跳板机私钥口令" type="password" value={jumpConfig.passphrase || ''} onChange={e => updateJump({ passphrase: e.target.value })} /></label></>}<p className="hint">不勾选保存密码时，密码仅用于当前会话，重启后需重新输入。连接设置中的主机、端口、用户名和认证信息用于目标机器。已有反向隧道时，目标主机填 127.0.0.1、端口填跳板机上的监听端口。此功能连接已有隧道，目标机器仍需先建立反向隧道。</p>{error && <p className="settings-error">{error}</p>}<div className="inline"><button className="primary" onClick={() => void run(async () => { await saveJumpCurrent(); setJumpSettings(false); })}>保存并使用</button><button className="danger-button" disabled={!profile.jumpName || connecting} onClick={() => void run(deleteCurrentJump)}>删除跳板机</button><button onClick={() => setJumpSettings(false)}>关闭</button></div></section></div>}
+    {sshEditor && <NodeEditor<Profile> title="SSH 目标服务器节点" initialId={sshEditor.id} initialDraft={sshEditor.draft}
+      headerExtra={sshEditor.hint && <small className="hint">{sshEditor.hint}</small>}
+      nodes={profiles.map(p => ({ id: p.name, label: `${p.name} · ${p.username}@${p.host}:${p.port}` }))}
+      createDraft={() => ({ ...emptySsh })} load={async id => ({ ...emptySsh, ...await api.loadProfile(id, false) })}
+      save={async (draft, id) => { await saveCurrentProfile(draft, id); setMessage('连接配置已保存'); }}
+      remove={connecting ? undefined : deleteCurrentProfile} onClose={() => setSshEditor(null)}>
+      {(draft, setDraft, id) => <SshTargetFields key={id} draft={draft} setDraft={setDraft} library={jumpLibrary} />}
+    </NodeEditor>}
+    {jumpPrompt && <JumpNodeEditor key={jumpPrompt.id} initialId={jumpPrompt.id} initialDraft={jumpPrompt.jump}
+      hint={jumpPrompt.error || '请输入跳板机的登录密码，保存后再连接目标服务器。'}
+      library={jumpLibrary} onUse={jump => associateJump(jumpPrompt.target, jump)} onClose={() => setJumpPrompt(null)} />}
     {fontSettings && <div className="settings-backdrop" onClick={() => !fontSaving && setFontSettings(false)}><form className="directory-settings font-settings" role="dialog" aria-label="日志字体设置" onClick={e => e.stopPropagation()} onSubmit={e => { e.preventDefault(); setFontSaving(true); void run(async () => { const saved = await api.saveLogFont(fontDraft); setFont(saved); setFontSettings(false); }).finally(() => setFontSaving(false)); }}><div className="panel-title">日志字体设置<button type="button" aria-label="关闭字体设置" disabled={fontSaving} onClick={() => setFontSettings(false)}>×</button></div><label>字体名称<input aria-label="日志字体" list="log-font-options" maxLength={100} required value={fontDraft.family} onChange={e => setFontDraft({ ...fontDraft, family: e.target.value })} /></label><datalist id="log-font-options">{['Cascadia Code', 'Consolas', 'DejaVu Sans Mono', 'JetBrains Mono', 'Fira Code', 'Noto Sans Mono CJK SC', 'Microsoft YaHei'].map(family => <option key={family} value={family} />)}</datalist><label>字号（px）<input aria-label="日志字号" type="number" min={10} max={32} step={1} required value={Number.isNaN(fontDraft.size) ? '' : fontDraft.size} onChange={e => setFontDraft({ ...fontDraft, size: e.target.valueAsNumber })} /></label><p className="hint">可选择或输入本机已安装的字体名称；未安装的字体会使用备用字体。应用后日志正文、搜索结果及 SSH / Telnet 终端同步生效，重启后保留。</p><div className="font-preview" style={{ fontFamily: logFontFamily(fontDraft.family), fontSize: `${Number.isFinite(fontDraft.size) ? Math.max(10, Math.min(32, fontDraft.size)) : 12}px` }}>2026-10-13 12:34:56 INFO 日志字体预览<br />连接成功 · ERROR 0123456789 AaBb<br />罗马数字 Ⅰ Ⅱ Ⅲ Ⅳ Ⅴ Ⅵ Ⅶ Ⅷ Ⅸ Ⅹ Ⅺ Ⅻ<br />混排 name=XⅡ9 · XⅢ9 · DK(机3) · 小写 ⅰ ⅱ ⅲ ⅳ</div>{error && <p className="settings-error">{error}</p>}<div className="inline"><button type="button" disabled={fontSaving} onClick={() => setFontDraft({ ...defaultLogFont })}>恢复默认</button><button className="primary" disabled={fontSaving}>{fontSaving ? '保存中…' : '应用并保存'}</button><button type="button" disabled={fontSaving} onClick={() => setFontSettings(false)}>取消</button></div></form></div>}
     {directorySettings && <div className="settings-backdrop" onClick={() => setDirectorySettings(false)}><section className="directory-settings app-settings" role="dialog" aria-label="设置" onClick={e => e.stopPropagation()}><div className="panel-title settings-heading"><div><strong>设置</strong><small>软件更新与日志模式设置</small></div><button aria-label="关闭目录设置" onClick={() => setDirectorySettings(false)}>×</button></div><div className="settings-groups"><section className="settings-section" aria-labelledby="settings-update-heading"><h2 id="settings-update-heading">软件更新</h2><div className="settings-grid settings-update-grid"><section className="settings-card"><h3>版本与升级</h3><p>检查并安装最新发行版</p><div id={slotId(session.id, "update-settings-slot")} /></section></div></section><section className="settings-section" aria-labelledby="settings-log-heading"><h2 id="settings-log-heading">日志模式设置</h2><div className="settings-grid">{(['ssh', 'telnet'] as const).map(mode => <section className="settings-card" key={mode}><div className="settings-card-heading"><div><h3>{mode === 'ssh' ? 'SSH' : 'Telnet'}</h3><p>输出日志与常用命令配置</p></div><label className="feature-toggle"><input type="checkbox" checked={featureEnabled[mode]} onChange={e => { const enabled = e.target.checked; setFeatureEnabled(current => ({ ...current, [mode]: enabled })); if (mode === 'ssh' && !enabled && connection) void run(async () => { await api.disconnect(); setConnection(''); setDoc(null); docRef.current = null; setEntries([]); }); void run(() => api.saveFeatureEnabled(mode, enabled)); }} /><span aria-hidden="true" /></label></div>{featureEnabled[mode] && <div id={slotId(session.id, mode + '-settings-slot')} className="inline terminal-settings-slot" />}</section>)}<section className="settings-card settings-appearance"><h3>外观</h3><p>选择适合当前环境的界面配色</p><label className="theme-picker"><span className="theme-dot" /><select aria-label="颜色主题" value={theme} onChange={e => { const selected = resolveTheme(e.target.value); setTheme(selected); void run(() => api.saveTheme(selected)); }}>{themes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></section><section className="settings-card settings-shortcuts"><h3>搜索结果快捷键</h3><p>快速切换全文搜索中的匹配结果</p>{(['previous', 'next'] as const).map(action => <label key={action}>{action === 'next' ? '下一个结果' : '上一个结果'}<input aria-label={action === 'next' ? '下一个结果快捷键' : '上一个结果快捷键'} readOnly value={shortcuts[action]} onKeyDown={e => { e.preventDefault(); e.stopPropagation(); if (['Shift', 'Control', 'Alt', 'Meta', 'Tab', 'Escape'].includes(e.key)) return; const key = [e.ctrlKey ? 'Ctrl' : '', e.metaKey ? 'Meta' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '', e.key.length === 1 ? e.key.toUpperCase() : e.key].filter(Boolean).join('+'); const updated = { ...shortcuts, [action]: key }; if (updated.next === updated.previous) { setError('上一个与下一个结果不能使用相同快捷键'); return; } setShortcuts(updated); localStorage.setItem('viewer-shortcuts', JSON.stringify(updated)); }} /></label>)}<small>点击输入框后按下快捷键，自动保存。</small></section><section className="settings-card settings-transfer"><div className="settings-card-heading"><div><h3>文件传输</h3><p>强制覆盖</p></div><label className="feature-toggle"><input type="checkbox" aria-label="强制覆盖" checked={overwriteUpload} disabled={uploading} onChange={e => setOverwriteUpload(e.target.checked)} /><span aria-hidden="true" /></label></div><p className="hint">SSH 上传时覆盖远程同名普通文件，默认关闭；关闭时跳过同名文件。</p></section><section className="settings-card settings-storage"><h3>文件存储</h3><p>管理下载文件、解压文件与自动记录的日志</p>{(['download', 'extract'] as const).map(kind => <label key={kind}>{kind === 'download' ? '下载目录' : '解压目录'}<div className="inline"><input aria-label={kind === 'download' ? '默认下载目录' : '默认解压目录'} readOnly value={directories[kind]} /><button onClick={() => void run(async () => setDirectories(await api.chooseDirectory(kind)))}>选择目录</button></div></label>)}<p className="hint">选择后自动保存。下载按IP/远端文件夹名称/下载时间（YYYY-MM-DD_HH）/原文件名保存，同名文件保留已有文件；远程解压按相同层级归档到压缩包名目录，重名添加编号，完成后自动打开日志。</p></section><section className="settings-card settings-connection-transfer"><h3>登录配置迁移</h3><p>导出或导入 SSH、Telnet 的主机和登录配置</p><div className="inline"><button type="button" disabled={configExporting} onClick={() => void run(exportConnectionConfig)}>{configExporting ? '导出中…' : '导出登录配置'}</button><button type="button" onClick={() => connectionTransferInput.current?.click()}>导入登录配置</button></div><small className="hint">导出文件不包含密码、私钥口令或 Web 令牌；导入后请在对应设置中重新填写。</small>{connectionTransferMessage && <p role="status">{connectionTransferMessage}</p>}<input ref={connectionTransferInput} type="file" accept=".json,application/json" aria-label="导入登录配置文件" hidden onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void run(() => importConnectionConfig(file)); }} /></section></div></section></div><footer className="settings-footer"><span>设置更改后自动保存</span><button className="primary" onClick={() => setDirectorySettings(false)}>完成</button></footer></section></div>}
     {contextMenu && <div className="text-context-menu" role="menu" aria-label="日志文本操作" style={{ left: Math.max(4, Math.min(contextMenu.x, window.innerWidth - 244)), top: Math.max(4, Math.min(contextMenu.y, window.innerHeight - 208)) }} onPointerDown={e => e.preventDefault()}>

@@ -365,6 +365,7 @@ pub struct AppState {
     pub cache_root: PathBuf,
     pub config: Arc<Mutex<AppConfig>>,
     pub credentials: Arc<CredentialStore>,
+    pub profile_edits: tokio::sync::Mutex<()>,
     pub updater: Arc<UpdaterManager>,
     pub sessions: Mutex<HashMap<String, Arc<SessionRuntime>>>,
 }
@@ -398,6 +399,7 @@ impl AppState {
             cache_root,
             config: Arc::new(Mutex::new(cfg)),
             credentials,
+            profile_edits: tokio::sync::Mutex::new(()),
             updater,
             sessions: Mutex::new(HashMap::new()),
         })

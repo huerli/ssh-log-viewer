@@ -75,6 +75,7 @@ declare global {
       webTelnetLogin(address: string, username: string, password: string): Promise<{ tenantId?: string }>;
       webTelnetConnect(address: string, device: string, token: string, identity?: { name?: string; deviceName?: string }): Promise<void>;
       webTelnetSetPeriodicSend(enabled: boolean, connectionId: string): Promise<void>;
+      confirmTelnetNodeDelete(name: string): Promise<boolean>;
       telnetConnect(host: string, port: number, name?: string): Promise<void>;
       telnetWrite(text: string): Promise<void>;
       telnetClose(): Promise<void>;
@@ -91,11 +92,11 @@ declare global {
       saveFeatureEnabled(feature: 'ssh' | 'telnet', enabled: boolean): Promise<boolean>;
       deleteProfile(name: string): Promise<Profile[] | null>;
       deleteJumpProfile(name: string): Promise<{ profiles: Profile[]; jumpProfiles: JumpProfile[] } | null>;
-      saveProfile(profile: Profile): Promise<Profile[]>;
+      saveProfile(profile: Profile, editingId?: string): Promise<Profile[]>;
       importServerAsJump(name: string): Promise<JumpProfile>;
-      loadJumpProfile(name: string): Promise<JumpProfile>;
-      saveJumpProfile(profile: JumpProfile): Promise<JumpProfile[]>;
-      loadProfile(name: string): Promise<Profile>;
+      loadJumpProfile(name: string, select?: boolean): Promise<JumpProfile>;
+      saveJumpProfile(profile: JumpProfile, editingId?: string): Promise<JumpProfile[]>;
+      loadProfile(name: string, select?: boolean): Promise<Profile>;
       connect(profile: Profile): Promise<{ name: string; home: string }>;
       disconnect(): Promise<{ released: boolean; message: string } | null>;
       batchTransfer(directory: string, pattern: string, unpack: boolean): Promise<{ paths: string[]; openPath?: string; completedFiles: number; failedFiles: number; errors: string[]; cancelled?: boolean }>;
