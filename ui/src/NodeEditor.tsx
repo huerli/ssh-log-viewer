@@ -12,7 +12,7 @@ type NodeEditorProps<T> = {
   save(draft: T, id: string): void | Promise<void>;
   remove?(id: string): boolean | void | Promise<boolean | void>;
   onClose(): void;
-  headerExtra?: ReactNode;
+  headerExtra?: ReactNode | ((id: string) => ReactNode);
   children(draft: T, setDraft: Dispatch<SetStateAction<T>>, id: string): ReactNode;
 };
 
@@ -96,7 +96,7 @@ export function NodeEditor<T>({ title, nodes, initialId, initialDraft, createDra
             </select></label>
             <button type="button" onClick={() => void select('')}>新增节点</button>
           </div>
-          {headerExtra}
+          {typeof headerExtra === 'function' ? headerExtra(id) : headerExtra}
         </fieldset>
         <fieldset key={draftKey} className="node-editor-fields" disabled={pending !== null}>
           {children(draft, setDraft, id)}

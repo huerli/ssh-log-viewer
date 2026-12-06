@@ -1307,22 +1307,20 @@ function App({ seed, theme, setTheme, restoreTheme }: {
       <aside id={leftPanelId} className="left-panel" aria-label="连接与文件" hidden={!hasLeftPanel}>
         {(featureEnabled.ssh || featureEnabled.telnet) && <section className="connections-panel" aria-label="连接">
         {featureEnabled.ssh && <div className="ssh-connection"><div className="panel-title ssh-panel-title">SSH <span id={slotId(session.id, "ssh-status-slot")} /></div>
-        <select aria-label="已保存连接" disabled={!featureEnabled.ssh || connecting} value={loadingProfile || selectedProfile ? 'profile:' + (loadingProfile || selectedProfile) : ''} onChange={e => {
-          const value = e.target.value;
-          if (value === 'new') openSshEditor(emptySsh);
-          else void run(() => selectProfile(value.slice(8)));
+        <select aria-label="已保存连接" disabled={!featureEnabled.ssh || connecting} value={loadingProfile || selectedProfile} onChange={e => {
+          const name = e.target.value;
+          void run(() => selectProfile(name));
         }}>
-          <option value="" disabled>选择 SSH 连接…</option>
-          <option value="new">新增节点…</option>
-          {selectedProfile && !profiles.some(p => p.name === selectedProfile) && <option value={'profile:' + selectedProfile} disabled>当前会话 · {selectedProfile}</option>}
+          <option value="" disabled>{profiles.length ? '选择 SSH 连接…' : '暂无节点，请点设置'}</option>
+          {selectedProfile && !profiles.some(p => p.name === selectedProfile) && <option value={selectedProfile} disabled>当前会话 · {selectedProfile}</option>}
           {[false, true].map(viaJump => {
             const group = profiles.filter(p => !!p.jump?.enabled === viaJump);
             return group.length > 0 && <optgroup key={String(viaJump)} label={viaJump ? '跳板连接' : '直连'}>
-              {group.map(p => <option key={p.name} value={'profile:' + p.name}>{p.jump?.enabled ? '【跳板连接】' : '【直连】'}{p.name} · {p.username}@{p.host}:{p.port}{p.jump?.enabled ? ` · 经 ${p.jumpName || p.jump.name || p.jump.host}` : ''}</option>)}
+              {group.map(p => <option key={p.name} value={p.name}>{p.jump?.enabled ? '【跳板连接】' : '【直连】'}{p.name} · {p.username}@{p.host}:{p.port}{p.jump?.enabled ? ` · 经 ${p.jumpName || p.jump.name || p.jump.host}` : ''}</option>)}
             </optgroup>;
           })}
         </select>
-        <div className="connection-actions"><button ref={connectButton} className="primary" disabled={!featureEnabled.ssh || !!loadingProfile || connecting || disconnecting} onClick={() => void run(() => connectSsh(profile))}>{connecting ? '连接中…' : '连接'}</button>{connecting && <button onClick={() => void run(() => api.disconnect())}>取消连接</button>}{connection && <button disabled={disconnecting} onClick={() => void run(async () => { setDisconnecting(true); try { await api.disconnect(); } finally { setConnection(''); setDoc(null); docRef.current = null; setEntries([]); setDisconnecting(false); } })}>{disconnecting ? '断开中…' : '断开'}</button>}<button className="connection-settings-toggle" aria-haspopup="dialog" disabled={connecting || !!loadingProfile} onClick={() => openSshEditor(profile)}>⚙ 设置</button></div>
+        <div className="connection-actions"><button ref={connectButton} className="primary" disabled={!featureEnabled.ssh || !!loadingProfile || connecting || disconnecting || (!selectedProfile && !profile.host.trim())} onClick={() => void run(() => connectSsh(profile))}>{connecting ? '连接中…' : '连接'}</button>{connecting && <button onClick={() => void run(() => api.disconnect())}>取消连接</button>}{connection && <button disabled={disconnecting} onClick={() => void run(async () => { setDisconnecting(true); try { await api.disconnect(); } finally { setConnection(''); setDoc(null); docRef.current = null; setEntries([]); setDisconnecting(false); } })}>{disconnecting ? '断开中…' : '断开'}</button>}<button className="connection-settings-toggle" aria-haspopup="dialog" disabled={connecting || !!loadingProfile} onClick={() => openSshEditor(profile)}>⚙ 设置</button></div>
         </div>}
         <div id={slotId(session.id, "telnet-connection-slot")} className={featureEnabled.ssh ? undefined : 'standalone-telnet'} />
         </section>}

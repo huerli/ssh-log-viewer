@@ -6,8 +6,8 @@ import { readDirectNodes, readWebNodes, updateDirectNode, deleteWebNode, saveWeb
 
 export type EditorMode = 'direct' | 'web';
 type WebDraft = { name: string; address: string; username: string; password: string; remember: boolean; token: string };
-export const newDirectDraft = (): DirectDraft => ({ name: '', host: '', port: 23 });
-export const newWebDraft = (): WebDraft => ({ name: '', address: '', username: '', password: '', remember: true, token: '' });
+const newDirectDraft = (): DirectDraft => ({ name: '', host: '', port: 23 });
+const newWebDraft = (): WebDraft => ({ name: '', address: '', username: '', password: '', remember: true, token: '' });
 
 type Props = {
   mode: EditorMode;
@@ -24,11 +24,16 @@ type Props = {
 
 export function TelnetNodeEditor(props: Props) {
   const api = useViewer();
-  const { mode, onClose, initialId } = props;
-  const headerExtra = <label>连接方式<select value={mode} onChange={e => props.onModeChange(e.target.value as EditorMode)}>
+  const { mode, onClose } = props;
+  const [startWithNewNode, setStartWithNewNode] = React.useState(false);
+  const initialId = startWithNewNode ? '' : props.initialId;
+  const headerExtra = (id: string) => <label>连接方式<select value={mode} onChange={e => {
+    setStartWithNewNode(!id);
+    props.onModeChange(e.target.value as EditorMode);
+  }}>
     <option value="direct">本地直连</option><option value="web">Web 端连接</option>
   </select></label>;
-  if (mode === 'direct') return <NodeEditor<DirectDraft> key="direct" title="直连 Telnet 节点" initialId={initialId} initialDraft={props.directDraft}
+  if (mode === 'direct') return <NodeEditor<DirectDraft> key="direct" title="直连 Telnet 节点" initialId={initialId} initialDraft={startWithNewNode ? newDirectDraft() : props.directDraft}
     createDraft={newDirectDraft} nodes={props.directNodes.map(node => ({ id: node.id, label: node.name + ' · ' + node.host + ':' + node.port }))}
     headerExtra={headerExtra} onClose={onClose}
     load={id => {
@@ -54,7 +59,7 @@ export function TelnetNodeEditor(props: Props) {
       <NodeHostFields host={draft.host} port={draft.port} onHostChange={host => setDraft(old => ({ ...old, host }))} onPortChange={port => setDraft(old => ({ ...old, port }))} />
     </>}
   </NodeEditor>;
-  return <NodeEditor<WebDraft> key="web" title="Web Telnet 节点" initialId={initialId} initialDraft={props.webDraft}
+  return <NodeEditor<WebDraft> key="web" title="Web Telnet 节点" initialId={initialId} initialDraft={startWithNewNode ? newWebDraft() : props.webDraft}
     createDraft={newWebDraft} nodes={props.webNodes.map(node => ({ id: node.id, label: node.name + ' · ' + node.address }))}
     headerExtra={headerExtra} onClose={onClose}
     load={id => {
