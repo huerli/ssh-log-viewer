@@ -2497,9 +2497,15 @@ async fn dispatch_method(
         "openExtracted" => {
             let file = arg_str(&args, 0);
             if !session.extracted_files.lock().unwrap().contains(&file) {
-                return Err("请选择本次解压得到的文件".to_string());
+                let source = args.get(1).and_then(Value::as_str).and_then(|id| state.get_session(id));
+                if !source.is_some_and(|s| s.extracted_files.lock().unwrap().contains(&file)) {
+                    return Err("请从已下载文件或解压结果中选择要打开的文件".to_string());
+                }
             }
-            open_file(state, app, session, None, Some(PathBuf::from(file)), None).await
+            let path = PathBuf::from(&file);
+            let document = open_file(state, app, session.clone(), None, Some(path), None).await?;
+            session.extracted_files.lock().unwrap().insert(file);
+            Ok(document)
         }
         "openRemote" => {
             let file = arg_str(&args, 0);

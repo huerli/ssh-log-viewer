@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import type { Bookmark, Doc, Entry, Profile, Row, SearchResult, ViewerEvent, LogFilter, Match, JumpProfile, LocalListing } from './types';
 import { themes, resolveTheme, type ThemeId } from './themes';
 import './style.css';
-import { SessionContext, useSession, useViewer, slotId, telnetEndpoint, sshEndpoint, type SessionSeed } from './session-context';
+import { SessionContext, useSession, useViewer, slotId, telnetEndpoint, sshEndpoint, type LogSource, type SessionSeed } from './session-context';
 import { TerminalPage } from './TerminalPage';
 import { NodeEditor } from './NodeEditor';
 import { JumpNodeEditor, SshTargetFields, emptyJump, emptySsh } from './SshNodeEditor';
@@ -1013,9 +1013,14 @@ function App({ seed, theme, setTheme, restoreTheme }: {
     document.addEventListener('pointerdown', dismiss); document.addEventListener('scroll', dismiss, true); document.addEventListener('keydown', key);
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('scroll', dismiss, true); document.removeEventListener('keydown', key); };
   }, [contextMenu]);
-  async function openLogFile(file: string, source: 'remote' | 'extracted' | 'local', line?: number, keepResults = false, scope?: 'current' | 'extracted' | 'remote' | 'folder', sourceSession = session.id) {
+  async function openLogFile(file: string, source: LogSource, line?: number, keepResults = false, scope?: 'current' | 'extracted' | 'remote' | 'folder', sourceSession = session.id) {
     if (session.beforeConnect({ kind: 'log', path: file, source, sourceSession, line })) return;
-    await open(() => source === 'remote' ? api.openRemoteFromSession(file, sourceSession) : source === 'extracted' ? api.openExtracted(file) : api.openLocalFile(file), line, keepResults, scope);
+    const opened = await open(() => {
+      if (source === 'remote') return api.openRemoteFromSession(file, sourceSession);
+      if (source === 'local') return api.openLocalFile(file);
+      return api.openExtracted(file, sourceSession);
+    }, line, keepResults, source === 'downloaded' ? 'extracted' : scope);
+    if (opened && source === 'downloaded') setExtractedPaths([file]);
   }
   function openListedFile(file: string) { return openLogFile(file, localMode ? 'local' : 'remote'); }
   async function open(work: () => Promise<Doc | null>, line?: number, keepResults = false, scope?: 'current' | 'extracted' | 'remote' | 'folder') {
@@ -1033,6 +1038,7 @@ function App({ seed, theme, setTheme, restoreTheme }: {
       go(result.ready ? line ?? 0 : 0);
       setMessage(result.documentKind === 'pcap' ? '正在后台解析抓包文件…' : '预览日志开头 · 后台缓存全文');
       for (const e of pendingEvents.current) processEvent(e);
+      return result;
     } catch (e) { setDoc(null); docRef.current = null; setFollowing(false); followingRef.current = false; fail(e); }
     finally { opening.current = false; setOpeningState(false); pendingEvents.current = []; }
   }
@@ -1053,7 +1059,7 @@ function App({ seed, theme, setTheme, restoreTheme }: {
         }
         void open(() => api.openRemoteFromSession(seed.path, seed.sourceSession!), seed.line);
       } else {
-        void run(() => seed.source ? openLogFile(seed.path, seed.source, seed.line) : selectLocal(seed.path));
+        void run(() => seed.source ? openLogFile(seed.path, seed.source, seed.line, false, undefined, seed.sourceSession) : selectLocal(seed.path));
       }
     }
   }, [settingsReady, seed, openingState]);
@@ -1361,7 +1367,7 @@ function App({ seed, theme, setTheme, restoreTheme }: {
         <footer className="status-bar" role="status" title={message}>{message}</footer>
       </main>
       <SidebarDivider side="right" panelId={rightPanelId} collapsed={session.rightCollapsed} onToggle={session.toggleRight} />
-      <DownloadedFiles panelId={rightPanelId} autoExpandPaths={autoExpandPaths} paths={downloadedPaths} directories={directories} selected={!doc?.remote ? doc?.name : undefined} disabled={openingState} onRefresh={refreshDownloadedFiles} onError={setError} onOpenFolder={folder => void run(async () => { const result = await api.selectLocalPath(folder); setLocalListing(result.listing); setLocalPathInput(result.listing.path); setFileSource('local'); setSearchScope('folder'); setSelectedFile(''); setFilePattern(''); setFilenameFromSelection(false); setSelectionListPattern(''); setMessage(`本地文件夹 · ${result.listing.entries.filter(entry => !entry.directory).length} 个文件`); })} onOpen={file => { setExtractedPaths([file]); void openLogFile(file, 'extracted', undefined, false, 'extracted'); }} />
+      <DownloadedFiles panelId={rightPanelId} autoExpandPaths={autoExpandPaths} paths={downloadedPaths} directories={directories} selected={!doc?.remote ? doc?.name : undefined} disabled={openingState} onRefresh={refreshDownloadedFiles} onError={setError} onOpenFolder={folder => void run(async () => { const result = await api.selectLocalPath(folder); setLocalListing(result.listing); setLocalPathInput(result.listing.path); setFileSource('local'); setSearchScope('folder'); setSelectedFile(''); setFilePattern(''); setFilenameFromSelection(false); setSelectionListPattern(''); setMessage(`本地文件夹 · ${result.listing.entries.filter(entry => !entry.directory).length} 个文件`); })} onOpen={file => void openLogFile(file, 'downloaded')} />
 
     </div>
     {sshEditor && <NodeEditor<Profile> title="SSH 目标服务器节点" initialId={sshEditor.id} initialDraft={sshEditor.draft}

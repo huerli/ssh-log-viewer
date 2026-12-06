@@ -101,7 +101,7 @@ declare global {
       disconnect(): Promise<{ released: boolean; message: string } | null>;
       batchTransfer(directory: string, pattern: string, unpack: boolean): Promise<{ paths: string[]; openPath?: string; completedFiles: number; failedFiles: number; errors: string[]; cancelled?: boolean }>;
       chooseDirectory(kind: string): Promise<{ download: string; extract: string }>;
-      openExtracted(file: string): Promise<Doc>;
+      openExtracted(file: string, sourceSession?: string): Promise<Doc>;
       searchExtracted(paths: string[], query: string, options: { regex: boolean; caseSensitive: boolean }, requestId: string): Promise<SearchResult>;
       searchFiles(directory: string, pattern: string, query: string, options: { regex: boolean; caseSensitive: boolean }, requestId: string): Promise<SearchResult>;
       chooseKey(): Promise<string | undefined>;
