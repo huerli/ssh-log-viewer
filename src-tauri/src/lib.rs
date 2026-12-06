@@ -1521,7 +1521,10 @@ async fn dispatch_method(
             let mut cfg = state.config.lock().unwrap();
             match feature.as_str() {
                 "ssh" => cfg.ssh_enabled = enabled,
-                "telnet" => cfg.telnet_enabled = enabled,
+                "telnet" => {
+                    cfg.telnet_enabled = enabled;
+                    session.web_telnet.set_periodic_send_available(enabled);
+                }
                 _ => return Err("未知功能".to_string()),
             }
             cfg.save(&state.config_path)?;
@@ -4313,6 +4316,16 @@ async fn dispatch_method(
                 .ok_or_else(|| "请先登录当前 Web 服务".to_string())?;
             let results = search_devices(&address, &login, &keyword).await?;
             Ok(json!(results))
+        }
+        "webTelnetSetPeriodicSend" => {
+            let enabled = args.first()
+                .and_then(Value::as_bool)
+                .ok_or("定时发送开关无效")?;
+            let connection_id = arg_str(&args, 1);
+            session.web_telnet
+                .set_periodic_send(enabled, &connection_id)
+                .await?;
+            Ok(Value::Null)
         }
         "webTelnetConnect" => {
             let address = normalize_web_address(&arg_str(&args, 0))?;

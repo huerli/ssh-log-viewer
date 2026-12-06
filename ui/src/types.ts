@@ -38,7 +38,7 @@ export type ToolboxUpdaterDialogInstance = {
   applyExternalState: (state: UpdateState) => void;
   destroy: () => void;
 };
-export type ViewerEvent = { sessionId?: string; update?: UpdateState; paths?: string[]; result?: SearchResult; type: string; id?: string; requestId?: string; bytes?: number; size?: number; count?: number; kind?: string; state?: string; error?: string; destination?: string; file?: string; fileIndex?: number; files?: number; completedFiles?: number; failedFiles?: number; phase?: string; currentBytes?: number; currentSize?: number; source?: string; message?: string } & Partial<Doc>;
+export type ViewerEvent = { sessionId?: string; connectionId?: string; update?: UpdateState; paths?: string[]; result?: SearchResult; type: string; id?: string; requestId?: string; bytes?: number; size?: number; count?: number; kind?: string; state?: string; error?: string; destination?: string; file?: string; fileIndex?: number; files?: number; completedFiles?: number; failedFiles?: number; phase?: string; currentBytes?: number; currentSize?: number; source?: string; message?: string } & Partial<Doc>;
 declare global {
   const __APP_VERSION__: string;
   interface Window {
@@ -74,6 +74,7 @@ declare global {
       webTelnetSearchDevices(address: string, keyword: string): Promise<{ number: string; name: string; online: boolean }[]>;
       webTelnetLogin(address: string, username: string, password: string): Promise<{ tenantId?: string }>;
       webTelnetConnect(address: string, device: string, token: string, identity?: { name?: string; deviceName?: string }): Promise<void>;
+      webTelnetSetPeriodicSend(enabled: boolean, connectionId: string): Promise<void>;
       telnetConnect(host: string, port: number, name?: string): Promise<void>;
       telnetWrite(text: string): Promise<void>;
       telnetClose(): Promise<void>;

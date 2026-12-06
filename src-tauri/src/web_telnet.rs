@@ -5,12 +5,12 @@ use rsa::{pkcs8::DecodePublicKey, Pkcs1v15Encrypt, RsaPublicKey};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::time::{sleep_until, timeout, Instant};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use url::Url;
 
@@ -546,12 +546,50 @@ pub async fn search_devices(
 
 // --- Socket.IO v4 WebSocket client for Web Telnet ---
 
+const PERIODIC_SEND_INTERVAL: Duration = Duration::from_secs(40);
+const PERIODIC_COMMAND: &str = "net-link 7";
+
+enum WebTelnetOutgoing {
+    Input(String),
+    SetPeriodicSend(bool, oneshot::Sender<()>),
+}
+
+struct ReadyTransport {
+    connection_id: String,
+    tx: mpsc::UnboundedSender<WebTelnetOutgoing>,
+}
+
+impl ReadyTransport {
+    fn set_periodic_send(&self, enabled: bool) -> Result<oneshot::Receiver<()>, String> {
+        let (ack, applied) = oneshot::channel();
+        self.tx
+            .send(WebTelnetOutgoing::SetPeriodicSend(enabled, ack))
+            .map_err(|_| "Web Telnet 未连接".to_string())?;
+        Ok(applied)
+    }
+}
+
 struct ActiveWebTelnet {
     public_key: RsaPublicKey,
     id: u64,
-    connected: Arc<AtomicBool>,
-    tx: mpsc::UnboundedSender<String>,
+    transport: Option<ReadyTransport>,
+    periodic_available: bool,
     abort_handle: tokio::task::AbortHandle,
+}
+
+fn user_input_frame(public_key: &RsaPublicKey, text: &str) -> Result<String, String> {
+    let normalized = normalize_web_input(text);
+    let raw = normalized.as_bytes();
+    if raw.len() > 117 {
+        return Err("Web Telnet 单次输入最多 117 字节".to_string());
+    }
+    let encrypted = public_key
+        .encrypt(&mut rand::thread_rng(), Pkcs1v15Encrypt, raw)
+        .map_err(|e| format!("Web Telnet 加密失败: {e}"))?;
+    Ok(format!(
+        "42/telnet,{}",
+        json!(["userInput", B64.encode(encrypted)])
+    ))
 }
 
 pub struct WebTelnetClient {
@@ -572,7 +610,6 @@ impl WebTelnetClient {
     pub fn close(&self) {
         let prev = self.active.lock().unwrap().take();
         if let Some(conn) = prev {
-            conn.connected.store(false, Ordering::Relaxed);
             conn.abort_handle.abort();
         }
     }
@@ -582,24 +619,42 @@ impl WebTelnetClient {
         let Some(ref conn) = *guard else {
             return Err("Web Telnet 未连接".to_string());
         };
-        if !conn.connected.load(Ordering::Relaxed) {
-            return Err("Web Telnet 未连接".to_string());
-        }
-        let normalized = normalize_web_input(text);
-        let raw = normalized.as_bytes();
-        if raw.len() > 117 {
-            return Err("Web Telnet 单次输入最多 117 字节".to_string());
-        }
-        let mut rng = rand::thread_rng();
-        let encrypted = conn
-            .public_key
-            .encrypt(&mut rng, Pkcs1v15Encrypt, raw)
-            .map_err(|e| format!("Web Telnet 加密失败: {e}"))?;
-        let b64 = B64.encode(encrypted);
-        let frame = format!("42/telnet,{}", json!(["userInput", b64]));
-        conn.tx
-            .send(frame)
+        let transport = conn.transport.as_ref().ok_or("Web Telnet 未连接")?;
+        let frame = user_input_frame(&conn.public_key, text)?;
+        transport
+            .tx
+            .send(WebTelnetOutgoing::Input(frame))
             .map_err(|_| "Web Telnet 未连接".to_string())
+    }
+
+    pub async fn set_periodic_send(
+        &self,
+        enabled: bool,
+        connection_id: &str,
+    ) -> Result<(), String> {
+        let applied = {
+            let active = self.active.lock().unwrap();
+            let transport = active
+                .as_ref()
+                .filter(|conn| !enabled || conn.periodic_available)
+                .and_then(|conn| conn.transport.as_ref())
+                .filter(|transport| transport.connection_id == connection_id)
+                .ok_or("Web Telnet 连接已变更")?;
+            transport.set_periodic_send(enabled)?
+        };
+        applied.await.map_err(|_| "Web Telnet 未连接".to_string())
+    }
+
+    pub fn set_periodic_send_available(&self, available: bool) {
+        let mut active = self.active.lock().unwrap();
+        if let Some(conn) = active.as_mut() {
+            conn.periodic_available = available;
+            if !available {
+                if let Some(transport) = conn.transport.as_ref() {
+                    let _ = transport.set_periodic_send(false);
+                }
+            }
+        }
     }
 
     pub async fn connect(&self, address: &str, device: &str, token: &str) -> Result<(), String> {
@@ -631,16 +686,14 @@ impl WebTelnetClient {
         let ws_url_str = ws_url.to_string();
 
         let id = self.seq.fetch_add(1, Ordering::Relaxed);
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        let connected = Arc::new(AtomicBool::new(false));
-        let connected_task = Arc::clone(&connected);
+        let task_key = public_key.clone();
         let active_ref = Arc::clone(&self.active);
         let emit_ref = Arc::clone(&self.emit);
 
         let (init_tx, init_rx) = oneshot::channel::<Result<(), String>>();
         let mut init_tx_opt = Some(init_tx);
 
-        let handle = tokio::spawn(async move {
+        let run = async move {
             let mut attempts: u32 = 0;
             let mut pending_utf8: Vec<u8> = Vec::new();
             loop {
@@ -653,7 +706,8 @@ impl WebTelnetClient {
                         .unwrap_or(false)
                 };
 
-                let conn_result = timeout(Duration::from_secs(10), connect_async(&ws_url_str)).await;
+                let conn_result =
+                    timeout(Duration::from_secs(10), connect_async(&ws_url_str)).await;
                 let ws_stream = match conn_result {
                     Ok(Ok((stream, _))) => stream,
                     Ok(Err(err)) => {
@@ -693,17 +747,48 @@ impl WebTelnetClient {
                 };
 
                 let (mut sink, mut stream) = ws_stream.split();
+                let (tx, mut rx) = mpsc::unbounded_channel();
                 let mut namespace_ready = false;
+                let mut next_send = None;
 
                 loop {
                     tokio::select! {
                         outgoing = rx.recv() => {
-                            let Some(frame) = outgoing else {
-                                return;
+                            match outgoing {
+                                Some(WebTelnetOutgoing::Input(frame)) => {
+                                    if sink.send(Message::Text(frame.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(WebTelnetOutgoing::SetPeriodicSend(enabled, ack)) => {
+                                    if enabled {
+                                        next_send.get_or_insert_with(|| Instant::now() + PERIODIC_SEND_INTERVAL);
+                                    } else {
+                                        next_send = None;
+                                    }
+                                    let _ = ack.send(());
+                                }
+                                None => return,
+                            }
+                        }
+                        _ = async {
+                            match next_send {
+                                Some(deadline) => sleep_until(deadline).await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            let frame = match user_input_frame(&task_key, PERIODIC_COMMAND) {
+                                Ok(frame) => frame,
+                                Err(err) => {
+                                    emit_ref(json!({ "type": "telnet-connection-log", "message": err }));
+                                    break;
+                                }
                             };
                             if sink.send(Message::Text(frame.into())).await.is_err() {
                                 break;
                             }
+                            next_send = Some(Instant::now() + PERIODIC_SEND_INTERVAL);
+                            emit_ref(json!({ "type": "web-telnet-periodic-sent", "message": PERIODIC_COMMAND }));
                         }
                         incoming = stream.next() => {
                             let Some(msg_res) = incoming else {
@@ -722,13 +807,24 @@ impl WebTelnetClient {
                                         if sink.send(Message::Text("3".into())).await.is_err() {
                                             break;
                                         }
-                                    } else if s.starts_with("40/telnet") {
+                                    } else if s.starts_with("40/telnet") && !namespace_ready {
+                                        let connection_id = uuid::Uuid::new_v4().to_string();
+                                        {
+                                            let mut active = active_ref.lock().unwrap();
+                                            let Some(conn) = active.as_mut().filter(|conn| conn.id == id) else {
+                                                return;
+                                            };
+                                            conn.transport = Some(ReadyTransport {
+                                                connection_id: connection_id.clone(),
+                                                tx: tx.clone(),
+                                            });
+                                        }
                                         namespace_ready = true;
                                         attempts = 0;
-                                        connected_task.store(true, Ordering::Relaxed);
                                         emit_ref(json!({
                                             "type": "telnet-status",
                                             "message": "已连接",
+                                            "connectionId": connection_id,
                                         }));
                                         if let Some(ch) = init_tx_opt.take() {
                                             let _ = ch.send(Ok(()));
@@ -775,9 +871,13 @@ impl WebTelnetClient {
                     }
                 }
 
-                connected_task.store(false, Ordering::Relaxed);
-                if !is_current() {
-                    break;
+                drop(rx);
+                {
+                    let mut active = active_ref.lock().unwrap();
+                    let Some(conn) = active.as_mut().filter(|conn| conn.id == id) else {
+                        return;
+                    };
+                    conn.transport = None;
                 }
                 if namespace_ready {
                     emit_ref(json!({
@@ -793,15 +893,21 @@ impl WebTelnetClient {
                 }));
                 tokio::time::sleep(Duration::from_secs(delay_secs)).await;
             }
-        });
+        };
 
-        *self.active.lock().unwrap() = Some(ActiveWebTelnet {
-            public_key,
-            id,
-            connected,
-            tx,
-            abort_handle: handle.abort_handle(),
-        });
+        {
+            let mut active = self.active.lock().unwrap();
+            let handle = tokio::spawn(run);
+            if let Some(previous) = active.replace(ActiveWebTelnet {
+                public_key,
+                id,
+                transport: None,
+                periodic_available: true,
+                abort_handle: handle.abort_handle(),
+            }) {
+                previous.abort_handle.abort();
+            }
+        }
 
         init_rx
             .await

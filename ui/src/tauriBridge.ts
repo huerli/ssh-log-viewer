@@ -175,6 +175,7 @@ const METHODS = [
   'webTelnetPassword',
   'webTelnetLogin',
   'webTelnetConnect',
+  'webTelnetSetPeriodicSend',
   'telnetRecording',
   'telnetSaveOutput',
   'telnetConnect',

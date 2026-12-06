@@ -17,6 +17,36 @@ function readDirectNodes(): DirectNode[] {
 function readWebNodes(): WebNode[] {
   try { const saved = JSON.parse(localStorage.getItem('web-telnet-nodes') || '[]'); return Array.isArray(saved) ? saved.filter(node => node && typeof node.id === 'string' && typeof node.name === 'string' && typeof node.address === 'string' && node.address.trim() && typeof node.username === 'string' && node.username.trim()) : []; } catch { return []; }
 }
+
+function WebTelnetPeriodicSend({ connectionId }: { connectionId?: string }) {
+  const api = useViewer();
+  const [enabled, setEnabled] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  async function toggle(checked: boolean) {
+    if (!connectionId || pending) return;
+    setPending(true);
+    setError('');
+    try {
+      await api.webTelnetSetPeriodicSend(checked, connectionId);
+      setEnabled(checked);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <>
+    <label title="勾选后 40 秒首次发送，断开连接后自动停止">
+      <input type="checkbox" checked={enabled} disabled={!connectionId || pending} onChange={e => void toggle(e.target.checked)} />
+      每 40 秒发送 net-link 7
+    </label>
+    {error && <small role="alert">{error}</small>}
+  </>;
+}
+
 export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpen, sshConnection = '', sshConnecting = false, sshDisconnecting = false, outputVisible, seed, onSshReconnect }: { onSshReconnect(): void; seed?: TerminalSeed; protocol: 'ssh' | 'telnet'; active: boolean; settingsOpen: boolean; onShowOutput(): void | Promise<void>; font: LogFont; sshConnection?: string; sshConnecting?: boolean; sshDisconnecting?: boolean; outputVisible: boolean }) {
   const api = useViewer();
   const session = useSession();
@@ -55,6 +85,7 @@ export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpe
   const showOutputRef = useRef(onShowOutput);
   showOutputRef.current = onShowOutput;
   const [webMode, setWebMode] = useState(seed?.webMode || false);
+  const [webConnectionId, setWebConnectionId] = useState<string>();
   const connectedWebModeRef = useRef(Boolean(seed?.webMode));
   const webLineRef = useRef('');
   const [webNodes, setWebNodes] = useState<WebNode[]>(readWebNodes);
@@ -263,13 +294,26 @@ export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpe
       }
       void api.telnetWrite(text).catch(error => setStatus(String(error))); });
     const unsubscribe = api.onEvent(e => {
+      if (!isSsh && e.type === 'web-telnet-periodic-sent' && echoRef.current) {
+        term.writeln(e.message || '');
+      }
       if (e.type === (isSsh ? 'ssh-terminal-data' : 'telnet-data')) {
         const position = term.buffer.active.viewportY;
         term.write(e.message || '', () => { if (searchingRef.current) term.scrollToLine(position); });
       }
       if (e.type === (isSsh ? 'ssh-terminal-log-error' : 'telnet-log-error')) setLogApplied(e.message || e.error || '日志写入失败');
       if (e.type === (isSsh ? 'ssh-terminal-log-file' : 'telnet-log-file') && e.file) setLogFile(e.file);
-      if (e.type === (isSsh ? 'ssh-terminal-status' : 'telnet-status')) { connectedRef.current = e.message === '已连接'; setConnected(connectedRef.current); if (connectedRef.current) everConnected.current = true; setStatus(e.message || ''); if (connectedRef.current) setLogFile(e.file || ''); if (e.message === '已连接' && activeRef.current && outputVisibleRef.current) { requestAnimationFrame(() => { fit.fit(); term.focus(); }); } }
+      if (e.type === (isSsh ? 'ssh-terminal-status' : 'telnet-status')) {
+        connectedRef.current = e.message === '已连接';
+        setConnected(connectedRef.current);
+        setStatus(e.message || '');
+        if (!isSsh) setWebConnectionId(connectedRef.current ? e.connectionId : undefined);
+        if (connectedRef.current) {
+          everConnected.current = true;
+          setLogFile(e.file || '');
+          if (activeRef.current && outputVisibleRef.current) requestAnimationFrame(() => { fit.fit(); term.focus(); });
+        }
+      }
     });
     const terminalResize = term.onResize(({ cols, rows }) => { if (isSsh && connectedRef.current) void api.sshTerminalResize(cols, rows).catch(error => setStatus(String(error))); });
     const resize = new ResizeObserver(() => { if (viewport.current?.clientWidth) fit.fit(); });
@@ -393,7 +437,9 @@ export function TerminalPage({ protocol, active, onShowOutput, font, settingsOpe
         <option value="__web__">Web 端连接 · 远程设备…</option>
         {webNodes.map(node => <option key={node.id} value={node.id}>Web 端连接 · {node.name} · {node.address}</option>)}
       </optgroup>
-    </select>{webMode && <><label>设备/车号<input aria-label="设备号或车号" value={deviceQuery || device} onChange={e => { deviceSearchVersion.current++; setDevice(''); setDeviceName(''); setDeviceQuery(e.target.value); setDeviceMatches([]); setDeviceSearchOpen(false); }} placeholder="输入设备号或车号关键词" /></label>{deviceSearchOpen && <div className="device-search-results" role="listbox" aria-label="设备搜索结果">{deviceSearching ? <small>搜索中…</small> : deviceSearchError ? <small>{deviceSearchError}</small> : deviceMatches.length ? deviceMatches.map(item => <button role="option" aria-selected={device === item.number} key={item.number} title={`车号：${item.name || '未知'} · 设备号：${item.number}`} onClick={() => { deviceSearchVersion.current++; setDevice(item.number); setDeviceName(item.name); setDeviceQuery(''); setDeviceSearchOpen(false); setDeviceSearching(false); }}><i className={`device-status-dot ${item.online ? 'online' : 'offline'}`} aria-label={item.online ? '在线' : '离线'} />{`${item.name || '未知车号'} · ${item.number}`}</button>) : <small>没有匹配的设备</small>}</div>}</>}<div className="telnet-connection-actions"><button onClick={() => setConnectionSettings(true)}>⚙ 设置</button><button ref={connectButton} className="primary" disabled={busy} onClick={() => void connectTelnet()}>连接</button><button onClick={() => { connectionVersion.current++; void api.telnetClose(); connectedRef.current = false; setConnected(false); setStatus('已断开'); }}>断开</button><button onClick={() => terminal.current?.clear()}>清屏</button><label><input type="checkbox" checked={echo} onChange={e => { setEcho(e.target.checked); echoRef.current = e.target.checked; }} />本地回显</label></div></div></section>, connectionSlot)}
+    </select>{webMode && <><label>设备/车号<input aria-label="设备号或车号" value={deviceQuery || device} onChange={e => { deviceSearchVersion.current++; setDevice(''); setDeviceName(''); setDeviceQuery(e.target.value); setDeviceMatches([]); setDeviceSearchOpen(false); }} placeholder="输入设备号或车号关键词" /></label>{deviceSearchOpen && <div className="device-search-results" role="listbox" aria-label="设备搜索结果">{deviceSearching ? <small>搜索中…</small> : deviceSearchError ? <small>{deviceSearchError}</small> : deviceMatches.length ? deviceMatches.map(item => <button role="option" aria-selected={device === item.number} key={item.number} title={`车号：${item.name || '未知'} · 设备号：${item.number}`} onClick={() => { deviceSearchVersion.current++; setDevice(item.number); setDeviceName(item.name); setDeviceQuery(''); setDeviceSearchOpen(false); setDeviceSearching(false); }}><i className={`device-status-dot ${item.online ? 'online' : 'offline'}`} aria-label={item.online ? '在线' : '离线'} />{`${item.name || '未知车号'} · ${item.number}`}</button>) : <small>没有匹配的设备</small>}</div>}</>}<div className="telnet-connection-actions"><button onClick={() => setConnectionSettings(true)}>⚙ 设置</button><button ref={connectButton} className="primary" disabled={busy} onClick={() => void connectTelnet()}>连接</button><button onClick={() => { connectionVersion.current++; setWebConnectionId(undefined); void api.telnetClose(); connectedRef.current = false; setConnected(false); setStatus('已断开'); }}>断开</button><button onClick={() => terminal.current?.clear()}>清屏</button><label><input type="checkbox" checked={echo} onChange={e => { setEcho(e.target.checked); echoRef.current = e.target.checked; }} />本地回显</label></div>
+      {(webConnectionId || (webMode && !connected)) && <WebTelnetPeriodicSend key={webConnectionId} connectionId={webConnectionId} />}
+    </div></section>, connectionSlot)}
     {!isSsh && connectionSettings && <div className="settings-backdrop" style={{ zIndex: 115 }} onClick={() => { setSettingsError(''); setConnectionSettings(false); }}><form className="directory-settings telnet-connection-settings" role="dialog" aria-label="Telnet 连接设置" onClick={e => e.stopPropagation()} onSubmit={async e => {
       e.preventDefault();
       setSettingsError('');
