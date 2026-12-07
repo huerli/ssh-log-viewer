@@ -109,9 +109,9 @@ small,.hint{color:var(--muted)}
 .header button:focus-visible{outline-color:var(--accent-text);outline-offset:-2px}
 .header-actions button{padding:6px 8px;font-size:12px}
 .sidebar-divider{position:relative;flex:0 0 8px;cursor:col-resize;touch-action:none;user-select:none;color:var(--muted)}
-.sidebar-divider::before,.sidebar-divider::after{content:"";position:absolute;left:50%;transform:translateX(-50%);border-radius:2px;pointer-events:none}
+.sidebar-divider::before,.sidebar-divider::after{content:"";position:absolute;left:0;right:0;margin-inline:auto;border-radius:2px;pointer-events:none}
 .sidebar-divider::before{inset-block:0;width:1px;background:var(--border)}
-.sidebar-divider::after{top:50%;transform:translate(-50%,-50%);height:28px;width:4px;background:currentColor}
+.sidebar-divider::after{top:0;bottom:0;margin-block:auto;height:28px;width:4px;background:currentColor}
 .sidebar-divider:focus-visible{outline:2px solid var(--accent-text);outline-offset:-2px}
 .sidebar-divider:hover,.sidebar-divider:active,.sidebar-divider[data-snap]{color:var(--accent-text)}
 .sidebar-divider[data-snap]::before{width:2px;background:currentColor}
@@ -825,5 +825,5 @@ dialog.tbu-dialog {
 .settings-backdrop>.directory-settings.command-device-dialog:not(.app-settings) .command-device-row input:not([type=checkbox]){margin:0;height:38px}
 .command-device-row>button{margin:0;height:38px;min-height:38px}.command-device-row>small{align-self:flex-end;line-height:38px}
 
-.clipboard-feedback{position:fixed;top:20px;left:50%;z-index:200;transform:translateX(-50%);pointer-events:none}
+.clipboard-feedback{position:fixed;top:20px;left:0;right:0;margin-inline:auto;width:fit-content;z-index:200;pointer-events:none}
 .clipboard-feedback.visible{padding:6px 14px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text);box-shadow:0 2px 8px #0002}
