@@ -358,6 +358,8 @@ impl SessionRuntime {
 }
 
 pub struct AppState {
+    // On Linux the clipboard owner must stay alive to serve paste requests.
+    clipboard: Mutex<Option<arboard::Clipboard>>,
     pub version: String,
     pub data_dir: PathBuf,
     pub logs_dir: PathBuf,
@@ -392,6 +394,7 @@ impl AppState {
         ));
 
         Ok(Self {
+            clipboard: Mutex::new(None),
             version,
             data_dir,
             logs_dir,
@@ -403,6 +406,21 @@ impl AppState {
             updater,
             sessions: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn with_clipboard<T>(
+        &self,
+        operation: impl FnOnce(&mut arboard::Clipboard) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut slot = self.clipboard.lock().map_err(|_| "无法访问剪贴板")?;
+        let clipboard = match slot.as_mut() {
+            Some(clipboard) => clipboard,
+            None => {
+                let clipboard = arboard::Clipboard::new().map_err(|e| format!("无法访问剪贴板: {e}"))?;
+                slot.insert(clipboard)
+            }
+        };
+        operation(clipboard)
     }
 
     pub fn validate_session_id(id: &str) -> Result<(), String> {

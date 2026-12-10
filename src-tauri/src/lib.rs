@@ -2056,9 +2056,11 @@ async fn dispatch_method(
             Ok(Value::Null)
         }
         "readClipboardText" => {
-            let text = arboard::Clipboard::new()
-                .and_then(|mut cb| cb.get_text())
-                .unwrap_or_default();
+            let text = state.with_clipboard(|cb| match cb.get_text() {
+                Ok(text) => Ok(text),
+                Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
+                Err(e) => Err(format!("读取剪贴板失败: {e}")),
+            })?;
             Ok(json!(text))
         }
         "copyText" => {
@@ -2066,10 +2068,9 @@ async fn dispatch_method(
             if text.chars().count() > 1024 * 1024 {
                 return Err("复制内容无效或过长".to_string());
             }
-            let mut cb =
-                arboard::Clipboard::new().map_err(|e| format!("无法访问剪贴板: {e}"))?;
-            cb.set_text(text)
-                .map_err(|e| format!("写入剪贴板失败: {e}"))?;
+            state.with_clipboard(|cb| {
+                cb.set_text(text).map_err(|e| format!("写入剪贴板失败: {e}"))
+            })?;
             Ok(Value::Null)
         }
         "pasteClipboard" => Ok(Value::Null),
