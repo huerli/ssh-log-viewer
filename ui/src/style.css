@@ -603,6 +603,26 @@ dialog.tbu-dialog {
 :root[data-theme="terracotta"] dialog.tbu-dialog {
   --tbu-accent-fg: #0d0805;
 }
+
+/* Unified datetime picker theme token mapping */
+.tbd-popover,
+input.tbd-input {
+  --tbd-bg: var(--panel);
+  --tbd-surface: var(--log);
+  --tbd-surface-alt: var(--control);
+  --tbd-border: var(--border);
+  --tbd-border-strong: var(--border);
+  --tbd-text: var(--text);
+  --tbd-muted: var(--muted);
+  --tbd-accent: var(--accent);
+  --tbd-accent-hover: var(--accent-hover);
+  --tbd-accent-fg: #ffffff;
+  --tbd-accent-soft: var(--tint);
+}
+:root[data-theme="terracotta"] .tbd-popover,
+:root[data-theme="terracotta"] input.tbd-input {
+  --tbd-accent-fg: #0d0805;
+}
 .update-auto-check { display: flex !important; align-items: center; gap: 8px; font-size: 12px; }
 .update-auto-check input[type=checkbox] { flex: 0 0 16px; width: 16px; height: 16px; }
 #update-settings-slot { display: grid; gap: 14px; }

@@ -6,6 +6,8 @@ import { alarmTypes, wholeRecordTypes, transportTypes, enumDescription, recordTy
 import { useViewer } from './session-context';
 import { useNativeFileDrop } from './tauriBridge';
 import type { Doc } from './types';
+import '../../../shared/toolbox-datetime/ui/toolbox-datetime-picker.css';
+import '../../../shared/toolbox-datetime/ui/toolbox-datetime-picker.js';
 
 type DbSource = { name: string; bytes: Uint8Array };
 export function InlineReliableDbViewer({ doc }: { doc: Doc }) {
@@ -33,8 +35,14 @@ export function ReliableDbViewer({ onClose, initialSource, embedded = false }: {
   const [query, setQuery] = useState('');
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
-  const startSeconds = startTime ? new Date(startTime).getTime() / 1000 : undefined;
-  const endSeconds = endTime ? new Date(endTime).getTime() / 1000 : undefined;
+  const parseLocalTimeSeconds = (value: string) => {
+    const normalized = value.trim().replace(' ', 'T');
+    if (!normalized) return undefined;
+    const ms = new Date(normalized).getTime();
+    return Number.isFinite(ms) ? ms / 1000 : undefined;
+  };
+  const startSeconds = parseLocalTimeSeconds(startTime);
+  const endSeconds = parseLocalTimeSeconds(endTime);
   const reversedRange = startSeconds !== undefined && endSeconds !== undefined && startSeconds > endSeconds;
   const [selected, setSelected] = useState<number>();
   const [error, setError] = useState('');
@@ -81,8 +89,8 @@ export function ReliableDbViewer({ onClose, initialSource, embedded = false }: {
       <select aria-label="DB 状态筛选" value={filter} onChange={e => { setFilter(e.target.value); }}><option value="all">全部记录</option><option value="pending">待确认</option><option value="ok">成功回复</option><option value="error">错误回复</option><option value="invalid">异常记录</option></select>
       <input aria-label="搜索 DB 记录" placeholder="序号、设备序列号、业务、标识…" value={query} onChange={e => { setQuery(e.target.value); }} /></div>
     <div className="reliable-controls" role="group" aria-label="本地时间筛选">
-      <label>开始时间（本地）<input type="datetime-local" step={1} value={startTime} onChange={e => { setStartTime(e.target.value); setSelected(undefined); }} /></label>
-      <label>结束时间（本地）<input type="datetime-local" step={1} value={endTime} onChange={e => { setEndTime(e.target.value); setSelected(undefined); }} /></label>
+      <label>开始时间（本地）<input type="text" data-tbd-type="datetime-local" step={1} placeholder="YYYY-MM-DD HH:mm:ss" value={startTime} onChange={e => { setStartTime(e.target.value); setSelected(undefined); }} /></label>
+      <label>结束时间（本地）<input type="text" data-tbd-type="datetime-local" step={1} placeholder="YYYY-MM-DD HH:mm:ss" value={endTime} onChange={e => { setEndTime(e.target.value); setSelected(undefined); }} /></label>
       <button type="button" disabled={!startTime && !endTime} onClick={() => { setStartTime(''); setEndTime(''); }}>清除时间筛选</button>
       {reversedRange && <p role="alert" className="settings-error">开始时间不能晚于结束时间。</p>}
     </div>
