@@ -24,7 +24,7 @@
 每次修改或更新代码后，必须进行 Git 提交（`git commit`），无需再次请求提交确认。
 
 - 提交前核对变更文件（含 `docs/releases/UNRELEASED.md` 或 `docs/releases/V<版本号>.md`），使用 Conventional Commits 风格（`feat:`、`fix:`、`docs:`）。
-- 除非用户明确要求，否则不要自动执行 `git push`。
+- 除非用户明确要求仅保留在本地，提交后按「先子后父」顺序立即执行 `git push` 并同步更新推送工作区根目录的子模块指针。
 
 ## 5. 打包、启动与编译校验
 
