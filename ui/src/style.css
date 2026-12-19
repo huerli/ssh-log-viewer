@@ -774,8 +774,12 @@ input.tbd-input {
 .reliable-db .reliable-summary{overflow-wrap:anywhere;flex-shrink:0}
 .reliable-db .reliable-table{min-height:180px}
 
-.reliable-table td.reliable-event-summary{white-space:normal;min-width:220px}
-.reliable-event-summary span{display:inline-block;margin-right:12px;overflow-wrap:anywhere}
+.reliable-table table.reliable-virtual-table{table-layout:fixed;min-width:1334px}
+.reliable-table table.reliable-virtual-table th,.reliable-table table.reliable-virtual-table td{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reliable-table table.reliable-virtual-table tbody tr:not(.reliable-spacer-row){height:34px}
+.reliable-table table.reliable-virtual-table tbody tr.reliable-spacer-row:hover{background:transparent;cursor:default}
+.reliable-table td.reliable-event-summary{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:220px}
+.reliable-event-summary span{display:inline;margin-right:12px}
 .reliable-db .reliable-table tbody tr{cursor:pointer}
 .reliable-db .reliable-table tbody tr:hover{background:var(--hover)}
 .reliable-db .reliable-detail{max-height:52vh;border:1px solid var(--border);border-radius:6px}

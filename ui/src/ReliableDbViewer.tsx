@@ -48,6 +48,28 @@ export function ReliableDbViewer({ onClose, initialSource, embedded = false }: {
   const [error, setError] = useState('');
   const token = useRef(0);
   const input = useRef<HTMLInputElement>(null);
+  const tableViewport = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(520);
+  const ROW_HEIGHT = 34;
+  const OVERSCAN = 12;
+
+  useEffect(() => {
+    const el = tableViewport.current;
+    if (!el) return;
+    const sync = () => setViewportHeight(el.clientHeight || 520);
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (tableViewport.current) tableViewport.current.scrollTop = 0;
+    setScrollTop(0);
+  }, [source, slot, little, filter, query, startTime, endTime]);
+
   // Keep the DB viewer's DOM file drop separate from the surrounding log drop zone.
   const dropRef = useNativeFileDrop<HTMLElement>(null);
   async function load(file: File) {
@@ -71,12 +93,17 @@ export function ReliableDbViewer({ onClose, initialSource, embedded = false }: {
     (filter === 'all' || (filter === 'pending' ? r.state === 254 : filter === 'invalid' ? r.issues.length > 0 : filter === 'ok' ? r.state === 0 : r.state !== undefined && r.state >= 1 && r.state <= 250)) &&
     (!query.trim() || [r.dbSeq, r.seq, r.serial, recordTypeDescription(r.type, r.body), r.time, formatReliableDbTime(r.time), hex(r.offset), r.uniq, r.type === undefined ? '' : businessNames[r.type]].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   ).sort((a, b) => (b.time ?? -1) - (a.time ?? -1) || a.offset - b.offset), [parsed, filter, query, startSeconds, endSeconds]);
-  const eventDetails = useMemo(() => new Map(records.flatMap(record => {
+  const visibleStart = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const visibleEnd = Math.min(records.length, Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN);
+  const visibleRecords = useMemo(() => records.slice(visibleStart, visibleEnd), [records, visibleStart, visibleEnd]);
+  const topSpacerHeight = visibleStart * ROW_HEIGHT;
+  const bottomSpacerHeight = Math.max(0, records.length - visibleEnd) * ROW_HEIGHT;
+  const eventDetails = useMemo(() => new Map(visibleRecords.flatMap(record => {
     if (record.type !== 2 || !record.body?.[103]) return [];
     const fields = decodeReliableBody(record.type, record.body, little, portable).fields
       .filter(field => field.section === '事件明细');
     return fields.length ? [[record.offset, fields] as const] : [];
-  })), [records, little, portable]);
+  })), [visibleRecords, little, portable]);
   const detail = parsed.records.find(r => r.offset === selected);
   const bodyDetail = useMemo(() => detail ? decodeReliableBody(detail.type, detail.body, little, portable) : undefined, [detail, little, portable]);
   const tailDetail = useMemo(() => describeReliableTail(bodyDetail?.remaining, little), [bodyDetail, little]);
@@ -97,9 +124,9 @@ export function ReliableDbViewer({ onClose, initialSource, embedded = false }: {
     <p className="hint">打开或拖入 alarm、event、wholercd、oob_action 文件（最大 16 MiB）。默认小端，可手动切换；wholercd 文件名自动选择 256 B 槽位。点击记录行查看业务字段及原始数据。</p>
     {error && <p role="alert" className="settings-error">{error}</p>}
     {source && <p role="status" className="reliable-summary">{source.name} · {source.bytes.length} B · {parsed.slots} 个槽位 · 空槽 {parsed.empty} · 待确认 {parsed.records.filter(r => r.state === 254).length} · 异常 {parsed.records.filter(r => r.issues.length).length} · 匹配 {records.length} 条</p>}
-    <div className={`reliable-records${detail ? " with-detail" : ""}`}><div className="reliable-table"><table><thead><tr>{['地址', '本地序号', '业务', 'type 类型', '状态', '事件明细', '转换后的时间（本地）', '数据长度', '异常'].map(title => <th key={title}>{title}</th>)}</tr></thead><tbody>{records.map(r => <tr key={r.offset} onClick={() => setSelected(r.offset)} className={selected === r.offset ? 'selected' : ''}><td><button aria-label={`查看槽位 ${hex(r.offset)}`} onClick={() => setSelected(r.offset)}>{hex(r.offset)}</button></td><td>{r.dbSeq ?? '—'}</td><td>{r.type === undefined ? '—' : businessNames[r.type] || `未知 (${r.type})`}</td><td>{recordTypeDescription(r.type, r.body)}</td><td>{r.state === undefined ? '—' : stateName(r.state)}</td><td className="reliable-event-summary">{eventDetails.get(r.offset)?.map(field => (
+    <div className={`reliable-records${detail ? " with-detail" : ""}`}><div className="reliable-table" ref={tableViewport} onScroll={e => setScrollTop(e.currentTarget.scrollTop)}><table className="reliable-virtual-table"><colgroup><col style={{ width: '92px' }} /><col style={{ width: '88px' }} /><col style={{ width: '88px' }} /><col style={{ width: '160px' }} /><col style={{ width: '112px' }} /><col style={{ width: '320px' }} /><col style={{ width: '210px' }} /><col style={{ width: '84px' }} /><col style={{ width: '180px' }} /></colgroup><thead><tr>{['地址', '本地序号', '业务', 'type 类型', '状态', '事件明细', '转换后的时间（本地）', '数据长度', '异常'].map(title => <th key={title}>{title}</th>)}</tr></thead><tbody>{topSpacerHeight > 0 && <tr aria-hidden="true" className="reliable-spacer-row" style={{ height: topSpacerHeight }}><td colSpan={9} style={{ padding: 0, border: 0 }} /></tr>}{visibleRecords.map(r => { const summaryFields = eventDetails.get(r.offset); const summaryTitle = summaryFields?.map(field => `${field.label}：${field.description ?? (String(field.value) || '（空）')}`).join('  '); return <tr key={r.offset} onClick={() => setSelected(r.offset)} className={selected === r.offset ? 'selected' : ''}><td><button aria-label={`查看槽位 ${hex(r.offset)}`} onClick={() => setSelected(r.offset)}>{hex(r.offset)}</button></td><td>{r.dbSeq ?? '—'}</td><td>{r.type === undefined ? '—' : businessNames[r.type] || `未知 (${r.type})`}</td><td title={recordTypeDescription(r.type, r.body)}>{recordTypeDescription(r.type, r.body)}</td><td>{r.state === undefined ? '—' : stateName(r.state)}</td><td className="reliable-event-summary" title={summaryTitle}>{summaryFields?.map(field => (
       <span key={field.key}>{field.label}：{field.description ?? (String(field.value) || '（空）')}</span>
-    )) ?? '—'}</td><td>{formatReliableDbTime(r.time)}</td><td>{r.length ?? '—'}</td><td>{r.issues.join('；')}</td></tr>)}</tbody></table>{!records.length && <p>{source ? '没有匹配的记录（全 FF 空槽不列出）' : '请选择本地可靠传输 DB 文件'}</p>}</div>
+    )) ?? '—'}</td><td>{formatReliableDbTime(r.time)}</td><td>{r.length ?? '—'}</td><td title={r.issues.join('；')}>{r.issues.join('；')}</td></tr>; })}{bottomSpacerHeight > 0 && <tr aria-hidden="true" className="reliable-spacer-row" style={{ height: bottomSpacerHeight }}><td colSpan={9} style={{ padding: 0, border: 0 }} /></tr>}</tbody></table>{!records.length && <p>{source ? '没有匹配的记录（全 FF 空槽不列出）' : '请选择本地可靠传输 DB 文件'}</p>}</div>
     {detail && <div className="reliable-detail" role="region" aria-label="记录详情"><div className="reliable-detail-heading"><strong>槽位 {hex(detail.offset)} · 唯一标识（12 字节）：{detail.uniq || '不可解析'}</strong><button aria-label="关闭记录详情" onClick={() => setSelected(undefined)}>关闭详情</button></div><p>传输头 errcode：{detail.errcode === undefined ? '—' : hex(detail.errcode)}；确认结果以本地 state 字段为准。</p>{bodyDetail && <><h3>实际记录内容</h3><p>传输类型：{detail.type === undefined ? '—' : enumDescription(transportTypes, detail.type)}</p>{bodyDetail.error && <p role="alert">{bodyDetail.error}</p>}{detail.type === 2 ? <>
       <section aria-label="全程记录内容">
         <h4>全程记录内容（body）</h4>

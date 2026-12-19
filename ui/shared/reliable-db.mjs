@@ -14,7 +14,7 @@ export function parseReliableDb(bytes, slotSize = 128, littleEndian = true) {
   const records = [];
   let empty = 0;
   for (let offset = 0; offset < bytes.length; offset += slotSize) {
-    const raw = bytes.slice(offset, offset + slotSize);
+    const raw = bytes.subarray(offset, offset + slotSize);
     if (raw.length === slotSize && raw.every(byte => byte === 255)) { empty++; continue; }
     const record = { offset, raw, issues: [] };
     records.push(record);
@@ -33,8 +33,8 @@ export function parseReliableDb(bytes, slotSize = 128, littleEndian = true) {
     record.seq = view.getUint32(offset + 12, littleEndian);
     record.serial = view.getUint32(offset + 16, littleEndian);
     record.time = view.getUint32(offset + 20, littleEndian);
-    record.uniq = bytesHex(raw.slice(12, 24));
-    record.body = raw.slice(24, 8 + record.length);
+    record.uniq = bytesHex(raw.subarray(12, 24));
+    record.body = raw.subarray(24, 8 + record.length);
     if (record.type >= businessNames.length) record.issues.push(`未知业务类型：${record.type}`);
     if (record.type === 2 && slotSize !== 256) record.issues.push('全程记录预期使用 256 B 槽位');
     if (record.type !== 2 && record.type < 4 && slotSize !== 128) record.issues.push('该业务预期使用 128 B 槽位');

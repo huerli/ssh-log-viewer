@@ -648,12 +648,32 @@ where
     })
 }
 
+const MAX_EXPORT_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+fn trim_incomplete_utf8_tail(bytes: &mut Vec<u8>) {
+    let len = bytes.len();
+    if len == 0 {
+        return;
+    }
+    let mut start = len - 1;
+    let floor = len.saturating_sub(4);
+    while start > floor && (bytes[start] & 0xC0) == 0x80 {
+        start -= 1;
+    }
+    if let Err(err) = std::str::from_utf8(&bytes[start..len]) {
+        if err.error_len().is_none() {
+            bytes.truncate(start + err.valid_up_to());
+        }
+    }
+}
+
 pub fn read_full_line(file: &Path, offset: u64) -> Result<String, String> {
     let mut f = File::open(file).map_err(|e| format!("无法打开原始日志: {e}"))?;
     f.seek(SeekFrom::Start(offset))
         .map_err(|e| format!("无法定位日志行偏移: {e}"))?;
     let mut out = Vec::new();
     let mut buf = vec![0u8; 256 * 1024];
+    let mut truncated = false;
     loop {
         let n = f.read(&mut buf).map_err(|e| format!("读取原始日志失败: {e}"))?;
         if n == 0 {
@@ -661,7 +681,17 @@ pub fn read_full_line(file: &Path, offset: u64) -> Result<String, String> {
         }
         let slice = &buf[..n];
         if let Some(pos) = slice.iter().position(|&b| b == b'\n') {
-            out.extend_from_slice(&slice[..pos]);
+            let take = pos.min(MAX_EXPORT_LINE_BYTES.saturating_sub(out.len()));
+            out.extend_from_slice(&slice[..take]);
+            if take < pos {
+                truncated = true;
+            }
+            break;
+        }
+        let remaining = MAX_EXPORT_LINE_BYTES.saturating_sub(out.len());
+        if slice.len() > remaining {
+            out.extend_from_slice(&slice[..remaining]);
+            truncated = true;
             break;
         }
         out.extend_from_slice(slice);
@@ -669,7 +699,14 @@ pub fn read_full_line(file: &Path, offset: u64) -> Result<String, String> {
     if out.last() == Some(&b'\r') {
         out.pop();
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    if truncated {
+        trim_incomplete_utf8_tail(&mut out);
+    }
+    let mut text = String::from_utf8_lossy(&out).into_owned();
+    if truncated {
+        text.push_str(" … [超长行超过 16 MiB，导出已截断]");
+    }
+    Ok(text)
 }
 
 pub fn write_search_export<F>(
