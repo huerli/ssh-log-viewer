@@ -231,13 +231,8 @@ impl UpdaterManager {
             if matches!(snap.status.as_str(), "checking" | "downloading" | "installing" | "ready") {
                 return snap.to_json(self.auto_check());
             }
+            *snap = UpdateSnapshot::new(snap.current_version.clone());
             snap.status = "checking".to_string();
-            snap.error = None;
-            snap.installer_path = None;
-            snap.downloaded_bytes = 0;
-            snap.progress = 0.0;
-            snap.cached = false;
-            snap.clear_progress_telemetry();
         }
         self.cancel_flag.store(false, Ordering::Relaxed);
         self.emit_state(app);
@@ -268,11 +263,11 @@ impl UpdaterManager {
                     snap.published_at = info["published_at"].as_str().map(String::from);
                     snap.release_url = info["release_url"].as_str().map(String::from);
                     snap.asset_name = info["asset"].as_str().map(String::from);
-                    snap.supported = info["supported"].as_bool().unwrap_or(false);
+                    snap.supported = status == "available" && info["supported"].as_bool().unwrap_or(false);
                     snap.checked_at = Some(now_iso);
                     snap.status = match status {
                         "available" => "available".to_string(),
-                        "up-to-date" | "no_release" => "up-to-date".to_string(),
+                        "no_release" => "no_release".to_string(),
                         _ => "up-to-date".to_string(),
                     };
                     if snap.status == "available" && !snap.supported {
@@ -311,7 +306,7 @@ impl UpdaterManager {
             if matches!(snap.status.as_str(), "checking" | "downloading" | "installing") {
                 return snap.to_json(self.auto_check());
             }
-            let Some(ver) = snap.latest_version.clone() else {
+            let Some(ver) = snap.latest_version.clone().filter(|_| snap.supported) else {
                 snap.status = "error".to_string();
                 snap.error = Some("请先检查并选择受支持的新版本".to_string());
                 return snap.to_json(self.auto_check());
@@ -430,7 +425,7 @@ impl UpdaterManager {
             if matches!(snap.status.as_str(), "checking" | "downloading" | "installing") {
                 return snap.to_json(self.auto_check());
             }
-            let (Some(ver), Some(path)) = (snap.latest_version.clone(), snap.installer_path.clone())
+            let (Some(ver), Some(path)) = (snap.latest_version.clone().filter(|_| snap.supported), snap.installer_path.clone())
             else {
                 snap.status = "error".to_string();
                 snap.error = Some("请先下载并校验更新安装包".to_string());

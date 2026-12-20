@@ -11,6 +11,7 @@ function summary(update: UpdateState) {
   switch (update.status) {
     case 'checking': return '正在检查新版本…';
     case 'up-to-date': return '当前已是最新版本';
+    case 'no_release': return '当前平台暂无安装包';
     case 'available': return '发现可用更新';
     case 'downloading': return `正在下载更新 · ${Math.floor(update.progress || 0)}%`;
     case 'ready': return '更新已下载并通过校验';
@@ -25,11 +26,13 @@ export function UpdateControl({ settingsOpen }: { settingsOpen: boolean }) {
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [saving, setSaving] = useState(false);
   const [settingsSlot, setSettingsSlot] = useState<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<ToolboxUpdaterDialogInstance | null>(null);
 
   useEffect(() => {
     const instance = window.ToolboxUpdaterDialog?.create({
       appName: 'SSH Log Viewer',
+      trigger: triggerRef.current,
       currentVersion: __APP_VERSION__,
       externalMode: true,
       check: () => api.checkForUpdates().then(value => { if (value) setUpdate(value); }),
@@ -56,10 +59,12 @@ export function UpdateControl({ settingsOpen }: { settingsOpen: boolean }) {
 
   useEffect(() => {
     let active = true;
-    void api.updateState().then(value => { if (active) setUpdate(value); }).catch(() => {});
     const unsubscribe = api.onEvent(event => {
       if (event.type === 'update-state' && event.update) setUpdate(event.update);
     });
+    void api.updateState().then(value => {
+      if (active) setUpdate(previous => previous ?? value);
+    }).catch(() => {});
     return () => { active = false; unsubscribe(); };
   }, []);
 
@@ -100,6 +105,7 @@ export function UpdateControl({ settingsOpen }: { settingsOpen: boolean }) {
 
   return (
     <>
+      <button type="button" ref={triggerRef} className="tbu-update-entry" hidden />
       {settingsSlot && createPortal(
         <>
           <p className="update-card-status">

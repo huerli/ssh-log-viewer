@@ -22,7 +22,7 @@ export type Match = { line: number; text: string; offset?: number; file?: string
 export type LogFont = { family: string; size: number };
 export type SearchResult = { matches: Match[]; count: number; capped: boolean; truncatedLines: number; files?: number; searchedFiles?: number; errors?: string[]; source?: string; paths?: string[] };
 export type UpdateState = {
-  status: 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready' | 'installing' | 'error';
+  status: 'idle' | 'checking' | 'up-to-date' | 'no_release' | 'available' | 'downloading' | 'ready' | 'installing' | 'error';
   currentVersion: string; latestVersion?: string; name?: string; notes?: string; notesHtml?: string; publishedAt?: string;
   releaseUrl?: string; assetName?: string; size?: number; downloadedBytes?: number; progress?: number;
   phase?: string; speedBps?: number; chunksDone?: number; chunksTotal?: number; concurrency?: number;

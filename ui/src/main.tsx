@@ -1298,10 +1298,10 @@ function App({ seed, theme, setTheme, restoreTheme }: {
       <div className="header-actions">
         <button disabled={openingState} onClick={() => void run(async () => { const file = await window.viewer.chooseCapture(); if (file) await openLogFile(file, 'local'); })}>抓包查看</button>
         <button onClick={() => setReliableDbOpen(true)}>可靠传输 DB</button>
+        <UpdateControl settingsOpen={directorySettings} />
         <button onClick={() => setDirectorySettings(true)}>设置</button>
       </div>
     </header>
-    <UpdateControl settingsOpen={directorySettings} />
     {reliableDbOpen && <ReliableDbViewer onClose={() => setReliableDbOpen(false)} />}
     <div className={`workspace${session.leftCollapsed ? ' left-collapsed' : ''}${session.rightCollapsed ? ' right-collapsed' : ''}`}>
       <aside id={leftPanelId} className="left-panel" aria-label="连接与文件" hidden={!hasLeftPanel}>
