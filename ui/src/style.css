@@ -243,11 +243,14 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 .text-context-menu button{display:block;width:100%;text-align:left;border:0;background:transparent;padding:9px;border-radius:4px;font-size:12px}
 .text-context-menu button:hover{background:var(--hover)}
 .browser-warning{padding:60px;display:flex;flex-direction:column;gap:20px}
-::-webkit-scrollbar{width:7px;height:7px}
-::-webkit-scrollbar-thumb{background:var(--scrollbar);border-radius:999px;border:1.5px solid transparent;background-clip:content-box}
-::-webkit-scrollbar-thumb:hover{background:var(--muted);border:1px solid transparent;background-clip:content-box}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--scrollbar);border-radius:999px;border:3px solid transparent;background-clip:padding-box}
+:hover::-webkit-scrollbar-thumb{background:var(--muted);border-width:2px}
+::-webkit-scrollbar-thumb:hover{background:var(--accent-text);border-width:2px}
+::-webkit-scrollbar-thumb:active{background:var(--accent);border-width:2px}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-corner{background:transparent}
+@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--scrollbar) transparent}}
 @media(max-width:1200px){
   .left-panel{width:244px}
   .header{gap:10px}
@@ -731,7 +734,8 @@ input.tbd-input {
 
 /* Each mounted workspace owns its state; inactive sessions keep receiving output. */
 .session-workspace{height:100%;min-height:0}
-.workspace-tabs{align-self:stretch;flex:1;min-width:0;display:flex;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:thin}
+.workspace-tabs{align-self:stretch;flex:1;min-width:0;display:flex;align-items:center;gap:4px;overflow-x:auto}
+.workspace-tabs::-webkit-scrollbar{height:6px}
 .workspace-tab{height:30px;display:flex;align-items:stretch;flex-shrink:0;border:1px solid transparent;border-radius:6px}
 .workspace-tab:not(.active):hover{background:var(--tint)}
 .workspace-tab.active{background:color-mix(in srgb,var(--selected) 60%,var(--header));border-color:var(--border)}
