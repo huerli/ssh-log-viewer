@@ -29,3 +29,6 @@
 .node-editor-actions { justify-content: flex-end; border-top: 1px solid var(--border); }
 .node-editor-actions .danger-button { margin-right: auto; }
 .node-editor-error { margin: 0; padding: 8px 18px; color: var(--danger); overflow-wrap: anywhere; }
+.telnet-ssh-link { display: grid; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; min-width: 0; }
+.telnet-ssh-link small { color: var(--muted); }
+.telnet-ssh-link label:has(> input[type="checkbox"]) { font-weight: 600; }

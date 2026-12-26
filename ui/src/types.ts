@@ -97,8 +97,8 @@ declare global {
       loadJumpProfile(name: string, select?: boolean): Promise<JumpProfile>;
       saveJumpProfile(profile: JumpProfile, editingId?: string): Promise<JumpProfile[]>;
       loadProfile(name: string, select?: boolean): Promise<Profile>;
-      connect(profile: Profile): Promise<{ name: string; home: string }>;
-      disconnect(): Promise<{ released: boolean; message: string } | null>;
+      connect(profile: Profile, purpose?: 'telnet-files'): Promise<{ name: string; home: string }>;
+      disconnect(purpose?: 'telnet-files'): Promise<{ released: boolean; message: string } | null>;
       batchTransfer(directory: string, pattern: string, unpack: boolean): Promise<{ paths: string[]; openPath?: string; completedFiles: number; failedFiles: number; errors: string[]; cancelled?: boolean }>;
       chooseDirectory(kind: string): Promise<{ download: string; extract: string }>;
       openExtracted(file: string, sourceSession?: string): Promise<Doc>;

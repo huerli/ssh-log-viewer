@@ -526,7 +526,8 @@ async fn disconnect_session(
     *session.connection_host.lock().unwrap() = String::new();
 
     if let Some(handle) = prev {
-        if release_port {
+        // A Telnet file browser borrows the SSH route, never the reverse tunnel itself.
+        if release_port && !handle.telnet_files {
             let sid = session.id.clone();
             let app_clone = app.clone();
             let report: ProgressFn = Arc::new(move |msg| {
@@ -2285,13 +2286,17 @@ async fn dispatch_method(
         // --- SSH Connect / Disconnect / List ---
         "connect" => {
             let raw_profile = args.first().cloned().unwrap_or(Value::Null);
+            let telnet_files = arg_str(&args, 1) == "telnet-files";
             let _ = disconnect_session(&state, &app, &session, false).await;
+            let cancel = Arc::new(AtomicBool::new(false));
+            *session.ssh_attempt_cancel.lock().unwrap() = Some(Arc::clone(&cancel));
             let profile = {
                 let _edit = state.profile_edits.lock().await;
                 resolve_named_jump(&state, raw_profile).await?
             };
-            let cancel = Arc::new(AtomicBool::new(false));
-            *session.ssh_attempt_cancel.lock().unwrap() = Some(Arc::clone(&cancel));
+            if session.closing.load(Ordering::SeqCst) || cancel.load(Ordering::Relaxed) {
+                return Err("连接已取消".to_string());
+            }
 
             let app_prog = app.clone();
             let sid_prog = session.id.clone();
@@ -2305,11 +2310,16 @@ async fn dispatch_method(
             let state_close = Arc::clone(&state);
             let app_close = app.clone();
             let session_close = Arc::clone(&session);
+            let close_cancel = Arc::clone(&cancel);
             let on_close: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                 let st = Arc::clone(&state_close);
                 let ap = app_close.clone();
                 let se = Arc::clone(&session_close);
+                let cancelled = Arc::clone(&close_cancel);
                 tokio::spawn(async move {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return;
+                    }
                     let _ = disconnect_session(&st, &ap, &se, false).await;
                     st.emit_session(&ap, &se.id, json!({ "type": "disconnected" }));
                 });
@@ -2327,7 +2337,8 @@ async fn dispatch_method(
             .await;
 
             match handle_res {
-                Ok(handle) => {
+                Ok(mut handle) => {
+                    handle.telnet_files = telnet_files;
                     if cancel.load(Ordering::Relaxed) {
                         handle.close_all().await;
                         return Err("连接已取消".to_string());
@@ -2343,24 +2354,44 @@ async fn dispatch_method(
                         host: archive_owner(&profile),
                         owner: conn_name.clone(),
                     };
-                    let home = sftp_realpath(&handle.sftp, ".").await?;
-                    if cancel.load(Ordering::Relaxed) {
+                    let home = match sftp_realpath(&handle.sftp, ".").await {
+                        Ok(home) => home,
+                        Err(err) => {
+                            handle.close_all().await;
+                            return Err(err);
+                        }
+                    };
+                    let installed = {
+                        let mut slot = session.ssh.lock().unwrap();
+                        if cancel.load(Ordering::Relaxed) || session.closing.load(Ordering::SeqCst) {
+                            false
+                        } else {
+                            *slot = Some(Arc::clone(&handle));
+                            true
+                        }
+                    };
+                    if !installed {
                         handle.close_all().await;
                         return Err("连接已取消".to_string());
                     }
-                    *session.ssh.lock().unwrap() = Some(handle);
                     *session.connection_name.lock().unwrap() = conn_name.clone();
                     *session.connection_host.lock().unwrap() = host.to_string();
                     *session.connection_origin.lock().unwrap() = Some(origin);
                     Ok(json!({ "name": conn_name, "home": home }))
                 }
                 Err(err) => {
-                    let _ = disconnect_session(&state, &app, &session, false).await;
+                    if !cancel.load(Ordering::Relaxed) {
+                        let _ = disconnect_session(&state, &app, &session, false).await;
+                    }
                     Err(err)
                 }
             }
         }
         "disconnect" => {
+            if arg_str(&args, 0) == "telnet-files" {
+                disconnect_session(&state, &app, &session, false).await?;
+                return Ok(Value::Null);
+            }
             match disconnect_session(&state, &app, &session, true).await {
                 Ok(result) => {
                     let msg = result

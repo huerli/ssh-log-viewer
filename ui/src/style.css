@@ -122,6 +122,11 @@ small,.hint{color:var(--muted)}
 .connections-panel,.file-browser{padding:12px}
 .connections-panel{flex-shrink:0}
 .file-browser{display:flex;flex:1;flex-direction:column;min-height:min-content}
+.linked-files{display:grid;gap:5px;margin-bottom:9px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.linked-target{background:var(--selected);color:var(--accent-text);border-radius:4px;padding:5px 7px}
+.linked-ready{color:var(--success)}
+.linked-failure{color:var(--warning)}
+.linked-files button{flex:1}
 .panel-title{display:flex;align-items:center;justify-content:space-between;font-weight:600;margin:0 0 12px}
 .panel-title span{color:var(--muted);font-size:10px;letter-spacing:1px}
 .ssh-connection>.panel-title{margin-bottom:8px}

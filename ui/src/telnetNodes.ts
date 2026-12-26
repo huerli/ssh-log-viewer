@@ -1,6 +1,8 @@
-export type DirectDraft = { name: string; host: string; port: number };
+import type { TerminalSeed } from './session-context';
+
+export type DirectDraft = { name: string; host: string; port: number; sshProfile?: string };
 export type DirectNode = DirectDraft & { id: string };
-export type WebNode = { id: string; name: string; address: string; username: string; rememberPassword?: boolean };
+export type WebNode = { id: string; name: string; address: string; username: string; rememberPassword?: boolean; sshByDevice?: Record<string, string> };
 export const telnetNodesChanged = 'telnet-nodes-changed';
 
 function storedArray<T>(key: string, guard: (value: unknown) => value is T): T[] {
@@ -18,6 +20,40 @@ function isWebNode(value: unknown): value is WebNode {
 }
 export function readDirectNodes() { return storedArray('direct-telnet-nodes', isDirectNode); }
 export function readWebNodes() { return storedArray('web-telnet-nodes', isWebNode); }
+
+// Resolve the saved binding for the actual terminal, never the sidebar's next selection.
+export function linkedProfile(target: TerminalSeed): string | undefined {
+  if (!target.nodeId) return;
+  if (!target.webMode) {
+    const node = readDirectNodes().find(n => n.id === target.nodeId && n.host === target.host && n.port === target.port);
+    return typeof node?.sshProfile === 'string' ? node.sshProfile : undefined;
+  }
+  const node = readWebNodes().find(n => n.id === target.nodeId && n.address === target.webAddress && n.username === target.webUser);
+  const name = node?.sshByDevice?.[target.device.trim()];
+  return target.device.trim() && typeof name === 'string' ? name : undefined;
+}
+
+export function updateSshLinks(previous: string, next?: string) {
+  return withWebWrite(() => {
+    const direct = readDirectNodes(), web = readWebNodes();
+    let directChanged = false, webChanged = false;
+    for (const node of direct) if (node.sshProfile === previous) {
+      node.sshProfile = next;
+      directChanged = true;
+    }
+    for (const node of web) {
+      if (!node.sshByDevice) continue;
+      for (const [device, name] of Object.entries(node.sshByDevice)) if (name === previous) {
+        if (next) node.sshByDevice[device] = next;
+        else delete node.sshByDevice[device];
+        webChanged = true;
+      }
+    }
+    if (directChanged) localStorage.setItem('direct-telnet-nodes', JSON.stringify(direct));
+    if (webChanged) localStorage.setItem('web-telnet-nodes', JSON.stringify(web));
+    if (directChanged || webChanged) window.dispatchEvent(new Event(telnetNodesChanged));
+  });
+}
 
 export function uniqueTransferName(value: string, used: Set<string>): string {
   const base = value.trim() || '导入配置';

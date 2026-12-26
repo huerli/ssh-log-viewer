@@ -150,6 +150,7 @@ impl client::Handler for SshHandler {
 }
 
 pub struct SshSessionHandle {
+    pub telnet_files: bool,
     pub client: Arc<Handle<SshHandler>>,
     pub jump: Option<Arc<Handle<SshHandler>>>,
     pub sftp: Arc<SftpSession>,
@@ -600,6 +601,7 @@ pub async fn connect_session(
     .map_err(|e| format!("目标机器 SFTP 不可用：{e}"))?;
 
     Ok(SshSessionHandle {
+        telnet_files: false,
         client: Arc::new(client_handle),
         jump: jump_handle_opt,
         sftp: Arc::new(sftp),
