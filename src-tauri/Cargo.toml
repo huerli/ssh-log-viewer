@@ -25,6 +25,7 @@ flate2 = "1"
 tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 encoding_rs = "0.8"
+# Keep default-features = false: enabling libudev makes serialport probe /dev/ttyS* by opening them at 9600 baud.
 serialport = { version = "4.10", default-features = false }
 same-file = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "cookies", "blocking"] }

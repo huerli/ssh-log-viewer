@@ -15,6 +15,7 @@ import { SqliteViewer } from './SqliteViewer';
 import { CaptureViewer } from './CaptureViewer';
 import { UpdateControl } from './UpdateControl';
 import { AppSettings, terminalProtocols, shortcutName } from './AppSettings';
+import { serialTabTitle } from './serialNodes';
 import { reliableDbSlotSize } from '../shared/reliable-db.mjs';
 import { InlineReliableDbViewer, ReliableDbViewer } from './ReliableDbViewer';
 import { filenamePattern } from '../shared/glob.mjs';
@@ -1624,7 +1625,7 @@ function Workspace() {
     }
     if (seed.kind !== 'serial' && id !== 'default' && tabsRef.current.find(tab => tab.id === id)?.seed?.kind === seed.kind && !occupied.current.has(id)) { occupied.current.add(id); return false; }
     const next = crypto.randomUUID();
-    const title = seed.kind === 'serial' ? `串口 · ${seed.node.name} · ${seed.node.port}` : seed.kind === 'ssh' ? `SSH · ${seed.profile.name || seed.profile.host}` : `Telnet · ${seed.terminal.name || seed.terminal.host}`;
+    const title = seed.kind === 'serial' ? serialTabTitle(seed.node) : seed.kind === 'ssh' ? `SSH · ${seed.profile.name || seed.profile.host}` : `Telnet · ${seed.terminal.name || seed.terminal.host}`;
     const nextTab = { id: next, title, seed };
     tabsRef.current = [...tabsRef.current, nextTab];
     setTabs(tabsRef.current); setActive(next); return true;

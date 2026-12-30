@@ -1,0 +1,106 @@
+.serial-picker { position: relative; width: 100%; min-width: 0; }
+.serial-picker-trigger {
+  width: 100%; min-width: 0; min-height: 34px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 10px; border-radius: 5px;
+  border: 1px solid var(--border); background: var(--input); color: var(--text);
+  font-size: 12px; line-height: 1.45; text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.serial-picker-trigger:hover:not(:disabled) {
+  background: var(--input); border-color: color-mix(in srgb, var(--accent-text) 55%, var(--border));
+  transform: none; box-shadow: none;
+}
+.serial-picker-trigger:active:not(:disabled) { transform: none; box-shadow: none; }
+.serial-picker-trigger[aria-expanded="true"],
+.serial-picker-trigger:focus-visible { border-color: var(--accent-text); outline: 2px solid color-mix(in srgb, var(--accent-text) 24%, transparent); outline-offset: 0; }
+.serial-picker-trigger.is-placeholder .serial-picker-label,
+.serial-picker-trigger.is-muted .serial-picker-label { color: var(--muted); }
+.serial-picker-value { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+.serial-picker-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.serial-picker-chevron {
+  width: 14px; height: 14px; flex: none; fill: none; stroke: var(--muted);
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+  transition: transform 140ms ease;
+}
+.serial-picker-trigger[aria-expanded="true"] .serial-picker-chevron { transform: rotate(180deg); }
+
+.serial-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none; box-sizing: border-box;
+}
+.serial-dot.online { background: var(--success); }
+.serial-dot.offline { border: 1.5px solid var(--muted); background: transparent; }
+
+.serial-picker-menu {
+  z-index: 300; overflow-y: auto; overscroll-behavior: contain;
+  padding: 5px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--panel); color: var(--text);
+  box-shadow: 0 10px 28px #0004, 0 2px 6px #0002;
+  scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent;
+}
+.serial-picker-group + .serial-picker-group {
+  margin-top: 5px; padding-top: 5px; border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+.serial-picker-group-title {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 8px; font-size: 11px; font-weight: 600; color: var(--muted);
+}
+.serial-picker-count { font-weight: 500; font-variant-numeric: tabular-nums; }
+.serial-picker-option {
+  width: 100%; display: flex; align-items: flex-start; gap: 8px;
+  padding: 7px 8px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--text); text-align: left; white-space: normal;
+  transition: background-color 100ms ease;
+}
+.serial-picker-option:hover:not(:disabled) { transform: none; box-shadow: none; background: var(--hover); }
+.serial-picker-option:active:not(:disabled) { transform: none; box-shadow: none; }
+.serial-picker-option .serial-dot { margin-top: 5px; }
+.serial-picker-option.is-active { background: var(--hover); }
+.serial-picker-option.is-selected { background: var(--selected); }
+.serial-picker-option-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.serial-picker-option-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.serial-picker-option-title {
+  flex: 1; min-width: 0; font-size: 12px; font-weight: 500; line-height: 1.4;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.serial-picker-option-detail {
+  font: 11px/1.35 "SFMono-Regular", Consolas, "DejaVu Sans Mono", monospace;
+  color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.serial-picker-tag {
+  flex: none; padding: 1px 5px; border-radius: 4px;
+  background: var(--control); color: var(--muted); font-size: 10px; line-height: 1.4;
+}
+.serial-picker-check { flex: none; color: var(--accent-text); font-size: 12px; font-weight: 700; }
+.serial-picker-empty { padding: 12px 10px; font-size: 11px; line-height: 1.5; color: var(--muted); text-align: center; }
+
+.serial-meta-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; min-width: 0;
+}
+.serial-meta-row small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.serial-save-link {
+  padding: 0; border: 0; background: transparent; color: var(--accent-text);
+  font-size: 11px; line-height: 1.4; text-decoration: underline; text-underline-offset: 2px;
+}
+.serial-save-link:hover:not(:disabled) {
+  background: transparent; color: var(--accent-hover); transform: none; box-shadow: none;
+}
+.serial-offline-warn {
+  width: 100%; padding: 6px 8px; border-radius: 5px;
+  background: var(--danger-bg); color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  font-size: 11px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.serial-editor-port-field { display: grid; gap: 4px; min-width: 0; }
+.serial-editor-port-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px;
+}
+.serial-editor-port-head small { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.serial-editor-port-warn {
+  padding: 6px 9px; border-radius: 5px;
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+  color: var(--warning); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.node-editor .serial-picker-trigger { height: 34px; font-size: 13px; }

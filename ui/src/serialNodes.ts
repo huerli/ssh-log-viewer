@@ -5,6 +5,37 @@ const changed = 'serial-nodes-changed';
 
 export const serialFlowLabels = { none: '无流控', hardware: 'RTS/CTS', software: 'XON/XOFF' };
 export const serialLineEndings = { CRLF: '\r\n', CR: '\r', LF: '\n', NONE: '' };
+const tempPrefix = 'port:';
+
+export function isTempSerialNode(node: SerialNode) {
+  return node.id.startsWith(tempPrefix);
+}
+
+export function serialPortLabel(port: string) {
+  return port.split(/[/\\]/).filter(Boolean).pop() || port;
+}
+
+export function makeTempSerialNode(port: string): SerialNode {
+  return {
+    id: tempPrefix + port,
+    name: serialPortLabel(port),
+    port,
+    baud: 115200,
+    bits: 8,
+    parity: 'N',
+    stop: 1,
+    flow: 'none',
+    end: 'CRLF',
+  };
+}
+
+export function serialTabTitle(node: SerialNode) {
+  return isTempSerialNode(node) ? `串口 · ${node.port}` : `串口 · ${node.name} · ${node.port}`;
+}
+
+export function serialNodeShortParams(node: SerialNode) {
+  return `${node.baud} ${node.bits}${node.parity}${node.stop}`;
+}
 
 export function serialSummary(node: SerialNode) {
   return [node.baud, node.bits + node.parity + node.stop, serialFlowLabels[node.flow], node.end === 'NONE' ? '无换行' : node.end].join(' · ');

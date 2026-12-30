@@ -13,7 +13,18 @@ import { TelnetNodeEditor, type EditorMode } from './TelnetNodeEditor';
 import { readDirectNodes, readWebNodes, telnetNodesChanged, type DirectNode, type WebNode } from './telnetNodes';
 import { TerminalLogSettings } from './TerminalLogSettings';
 import { SerialNodeEditor } from './SerialNodeEditor';
-import { readSerialNodes, serialLineEndings, serialSummary, subscribeSerialNodes } from './serialNodes';
+import { SerialPortPicker, type SerialPickerGroup } from './SerialPortPicker';
+import { useSerialPorts } from './serialPorts';
+import {
+  isTempSerialNode,
+  makeTempSerialNode,
+  readSerialNodes,
+  serialLineEndings,
+  serialNodeShortParams,
+  serialSummary,
+  serialTabTitle,
+  subscribeSerialNodes,
+} from './serialNodes';
 
 const SERIAL_SHORTCUT_LINE_DELAY_MS = 350;
 
@@ -110,9 +121,18 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
   const showOutputRef = useRef(onShowOutput);
   showOutputRef.current = onShowOutput;
   const [serialNodes, setSerialNodes] = useState(() => isSerial ? readSerialNodes() : []);
-  const [serialNodeId, setSerialNodeId] = useState(serialSeed?.id || '');
+  const [serialNodeId, setSerialNodeId] = useState(serialSeed && !isTempSerialNode(serialSeed) ? serialSeed.id : '');
+  const [tempPort, setTempPort] = useState(serialSeed && isTempSerialNode(serialSeed) ? serialSeed.port : '');
   const [serialEditor, setSerialEditor] = useState(false);
+  const serialDiscovery = useSerialPorts(isSerial);
   const serialNode = serialNodes.find(node => node.id === serialNodeId);
+  const serialTarget = serialNode || (tempPort ? makeTempSerialNode(tempPort) : undefined);
+  const onlineSerialPaths = React.useMemo(() => new Set(serialDiscovery.ports.map(port => port.path)), [serialDiscovery.ports]);
+  const savedSerialPaths = React.useMemo(() => new Set(serialNodes.map(node => node.port)), [serialNodes]);
+  const unsavedSerialPorts = React.useMemo(
+    () => serialDiscovery.ports.filter(port => !savedSerialPaths.has(port.path)),
+    [serialDiscovery.ports, savedSerialPaths],
+  );
   // Editing or selecting a saved node never changes the settings of an open port.
   const openedSerial = useRef<SerialNode | undefined>(undefined);
   const serialEnding = () => serialLineEndings[openedSerial.current?.end ?? 'CRLF'];
@@ -570,10 +590,11 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
     }
     connectLock.current = true;
     const version = ++connectionVersion.current;
-    setSerialNodeId(node.id);
+    if (isTempSerialNode(node)) { setSerialNodeId(''); setTempPort(node.port); }
+    else { setSerialNodeId(node.id); setTempPort(''); }
     setBusy(true);
     setStatus('连接中…');
-    session.title('串口 · ' + node.name + ' · ' + node.port);
+    session.title(serialTabTitle(node));
     try {
       await showOutputRef.current();
       if (version !== connectionVersion.current) return;
@@ -602,7 +623,11 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
   useEffect(() => {
     if (!isSerial || !displaySlot) return;
     return session.registerSerialReconnect(node => {
-      if (!connectLock.current) { setSerialNodeId(node.id); void connectSerial(node); }
+      if (!connectLock.current) {
+        if (isTempSerialNode(node)) { setSerialNodeId(''); setTempPort(node.port); }
+        else { setSerialNodeId(node.id); setTempPort(''); }
+        void connectSerial(node);
+      }
     });
   }, [isSerial, displaySlot, session.registerSerialReconnect]);
   useEffect(() => {
@@ -617,13 +642,47 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
       if (sshConnecting || sshOpening.current) return;
       if (sshConnection) void openSshTerminal();
       else onSshReconnect();
-    } else if (isSerial) void connectSerial(serialNode);
+    } else if (isSerial) void connectSerial(serialTarget);
     else void connectTelnet(true);
   };
   const liveSerial = connected ? openedSerial.current : undefined;
   const serialStatusDetail = isSerial && !['已连接', '未连接', '连接中…', '断开中…', '已断开'].includes(status) ? status : '';
-  const serialChanged = liveSerial && (!serialNode || liveSerial.id !== serialNode.id || liveSerial.port !== serialNode.port
-    || serialSummary(liveSerial) !== serialSummary(serialNode));
+  const serialOffline = Boolean(serialTarget && serialDiscovery.scanned && !onlineSerialPaths.has(serialTarget.port));
+  const serialChanged = liveSerial && (!serialTarget || liveSerial.id !== serialTarget.id || liveSerial.port !== serialTarget.port
+    || serialSummary(liveSerial) !== serialSummary(serialTarget));
+  const serialPickerValue = serialNode ? `node:${serialNode.id}` : tempPort ? `port:${tempPort}` : '';
+  const serialPickerGroups: SerialPickerGroup[] = isSerial ? [
+    {
+      label: '已保存节点',
+      options: serialNodes.map(node => {
+        const online = !serialDiscovery.scanned || onlineSerialPaths.has(node.port);
+        return {
+          value: `node:${node.id}`,
+          label: node.name,
+          detail: `${node.port} · ${serialNodeShortParams(node)}`,
+          online,
+          tag: serialDiscovery.scanned && !online ? '未检测到' : undefined,
+        };
+      }),
+    },
+    {
+      label: '已检测到的串口（未保存）',
+      options: unsavedSerialPorts.map(port => ({
+        value: `port:${port.path}`,
+        label: port.path,
+        detail: port.description || undefined,
+        online: true,
+      })),
+    },
+  ] : [];
+  const serialTriggerLabel = serialNode
+    ? `${serialNode.name} · ${serialNode.port}`
+    : tempPort
+      ? `${tempPort} · 未保存`
+      : undefined;
+  const serialTriggerOnline = serialTarget && serialDiscovery.scanned
+    ? onlineSerialPaths.has(serialTarget.port)
+    : undefined;
   return <section className={active ? "telnet-page" : "inactive-terminal"} data-protocol={protocol} onKeyDownCapture={e => {
     if ((e.target as HTMLElement).closest('dialog')) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
@@ -640,17 +699,43 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
         </span>
       </div>
       <div className="inline telnet-controls">
-        <select aria-label="串口节点" disabled={busy} value={serialNode?.id || ''} onChange={e => {
-          setSerialNodeId(e.target.value);
-          setStatus(connected ? '已连接' : '未连接');
-        }}>
-          <option value="" disabled>{serialNodes.length ? '选择串口节点…' : '暂无节点，请点设置'}</option>
-          {serialNodes.map(node => <option key={node.id} value={node.id}>{node.name} · {node.port}</option>)}
-        </select>
-        {serialNode && <small>{serialSummary(serialNode)}</small>}
+        <SerialPortPicker
+          ariaLabel="串口节点"
+          placeholder={serialNodes.length || unsavedSerialPorts.length ? '选择串口或节点…' : '未检测到串口，请接入或点设置'}
+          value={serialPickerValue}
+          triggerLabel={serialTriggerLabel}
+          triggerOnline={serialTriggerOnline}
+          disabled={busy}
+          groups={serialPickerGroups}
+          onChange={value => {
+            if (value.startsWith('node:')) {
+              setSerialNodeId(value.slice(5));
+              setTempPort('');
+            } else if (value.startsWith('port:')) {
+              setSerialNodeId('');
+              setTempPort(value.slice(5));
+            }
+            setStatus(connected ? '已连接' : '未连接');
+          }}
+        />
+        {serialTarget && <div className="serial-meta-row">
+          <small title={serialSummary(serialTarget)}>
+            {serialNode ? serialSummary(serialNode) : `未保存 · ${serialSummary(serialTarget)}`}
+          </small>
+          {!serialNode && tempPort && (
+            <button type="button" className="serial-save-link" disabled={busy} onClick={() => setSerialEditor(true)}>
+              保存为节点
+            </button>
+          )}
+        </div>}
+        {serialOffline && liveSerial?.port !== serialTarget?.port && (
+          <div className="serial-offline-warn" role="status">
+            未检测到 {serialTarget?.port}，请核对端口后连接。
+          </div>
+        )}
         <div className="telnet-connection-actions">
           <button disabled={busy} onClick={() => setSerialEditor(true)}>⚙ 设置</button>
-          <button className="primary" disabled={busy || !serialNode || liveSerial?.port === serialNode.port} onClick={() => void connectSerial(serialNode)}>连接</button>
+          <button className="primary" disabled={busy || !serialTarget || liveSerial?.port === serialTarget.port || serialOffline} onClick={() => void connectSerial(serialTarget)}>连接</button>
           <button disabled={busy || !connected} onClick={() => void disconnectSerial()}>断开</button>
           <button onClick={() => terminal.current?.clear()}>清屏</button>
           <label><input type="checkbox" checked={echo} onChange={e => {
@@ -664,8 +749,19 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
         {serialStatusDetail && <small role="alert" style={{ color: 'var(--danger)', overflowWrap: 'anywhere' }}>{serialStatusDetail}</small>}
       </div>
     </section>, connectionSlot)}
-    {isSerial && serialEditor && <SerialNodeEditor nodes={serialNodes} selected={serialNode} connected={connected}
-      onClose={() => setSerialEditor(false)} onSaved={node => { setSerialNodeId(node.id); setStatus(connected ? '已连接' : '未连接'); }} />}
+    {isSerial && serialEditor && <SerialNodeEditor
+      nodes={serialNodes}
+      selected={serialNode}
+      initialPort={!serialNode ? tempPort : ''}
+      connected={connected}
+      ports={serialDiscovery.ports}
+      scanned={serialDiscovery.scanned}
+      scanning={serialDiscovery.scanning}
+      scanError={serialDiscovery.error}
+      onRefresh={serialDiscovery.refresh}
+      onClose={() => setSerialEditor(false)}
+      onSaved={node => { setSerialNodeId(node.id); setTempPort(''); setStatus(connected ? '已连接' : '未连接'); }}
+    />}
     {connectionSlot && isTelnet && createPortal(<section className="telnet-sidebar"><div className="panel-title">Telnet <span className={`connection-status telnet-connection-status${connected ? ' connected' : busy ? ' connecting' : ''}`} role="status" aria-label="Telnet 连接状态">{status}</span></div><div className="inline telnet-controls"><select aria-label="Telnet 连接选择" value={(webMode ? webNodeId : directNodeId) || ''} onChange={e => {
       const id = e.target.value;
       const direct = directNodes.find(node => node.id === id);

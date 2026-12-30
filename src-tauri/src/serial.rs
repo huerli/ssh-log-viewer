@@ -29,6 +29,9 @@ pub struct SerialNode {
     end: String,
 }
 
+// Metadata-only enumeration. Keep serialport `default-features = false` in Cargo.toml
+// so Linux uses /sys/class/tty (not libudev's serial8250 open() probe) and active
+// serial handles are never touched or disconnected by re-enumeration.
 fn devices() -> Result<Vec<serialport::SerialPortInfo>, String> {
     let mut ports = serialport::available_ports().map_err(|e| format!("枚举串口失败：{e}"))?;
     #[cfg(unix)]
