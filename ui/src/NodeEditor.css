@@ -20,6 +20,9 @@
 .node-editor-selector, .node-editor-fields { display: grid; gap: 12px; }
 .node-editor label { display: grid; min-width: 0; gap: 4px; }
 .node-editor input:not([type="checkbox"]):not([type="radio"]), .node-editor select { min-width: 0; width: 100%; height: 34px; }
+.serial-parameters { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+/* Leave room for full CJK glyphs in the 34px WebKit select control. */
+.node-editor:has(.serial-parameters) select { padding-block: 2px; }
 .node-editor label:has(> input[type="checkbox"]), .node-editor label:has(> input[type="radio"]) { display: inline-flex; align-items: center; gap: 6px; }
 .node-editor input:is([type="checkbox"], [type="radio"]) { margin: 0; accent-color: var(--accent); }
 .node-editor-picker, .node-editor-address { display: grid; align-items: end; gap: 8px; }

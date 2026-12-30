@@ -15,8 +15,9 @@ import { SerialNodeEditor } from './SerialNodeEditor';
 import { readSerialNodes, serialLineEndings, serialSummary, subscribeSerialNodes } from './serialNodes';
 
 function serialEcho() {
-  try { return localStorage.getItem('serial-local-echo') !== 'false'; }
-  catch { return true; }
+  // Serial consoles commonly echo input themselves and suppress it at password prompts.
+  try { return localStorage.getItem('serial-local-echo') === 'true'; }
+  catch { return false; }
 }
 
 function WebTelnetPeriodicSend({ connectionId }: { connectionId?: string }) {
@@ -328,9 +329,14 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
       }
       if (isSerial) {
         const end = serialEnding();
-        // Raw mode omits Enter, but keeps embedded newlines in pasted data.
-        if (end) text = text.replace(/\r\n?|\n/g, end);
-        else if (/^(?:\r\n?|\n)$/.test(text)) return;
+        if (/^(?:\r\n?|\n)$/.test(text)) {
+          if (!end) return;
+          // Some consoles submit on both CR and LF. Keep an interactive Enter
+          // (CR) or Ctrl+J (LF) to one byte, even with a CRLF command suffix.
+          text = end === '\r\n' ? (text === '\n' ? '\n' : '\r') : end;
+        } else if (end) {
+          text = text.replace(/\r\n?|\n/g, end);
+        }
       }
       const version = connectionVersion.current;
       void write(text).catch(error => { if (version === connectionVersion.current) setStatus(String(error)); });

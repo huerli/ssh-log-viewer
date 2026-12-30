@@ -64,7 +64,7 @@ export function SerialNodeEditor({ nodes, selected, connected, onClose, onSaved 
         <button type="button" disabled={scanning} onClick={() => setScan(value => value + 1)}>{scanning ? '查找中…' : '刷新'}</button>
       </div>
       {error ? <small role="alert">{error}</small> : !scanning && !ports.length && <small role="status">未检测到串口，请接入设备后点击刷新。</small>}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+      <div className="serial-parameters">
         <label>波特率<input type="number" required min={1} max={4000000} list={baudList} value={draft.baud || ''}
           onChange={e => change({ ...draft, baud: Number(e.target.value) })} /></label>
         <datalist id={baudList}>{[1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600].map(rate => <option key={rate} value={rate} />)}</datalist>
