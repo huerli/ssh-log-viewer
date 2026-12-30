@@ -1,7 +1,7 @@
 [package]
 name = "ssh-log-viewer"
 version = "0.0.66"
-description = "SSH remote log viewer with disk-backed indexing (pure Rust + Tauri v2)"
+description = "Log viewer and terminal for SSH, Telnet and serial ports"
 authors = ["huerli"]
 edition = "2021"
 
@@ -25,6 +25,8 @@ flate2 = "1"
 tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 encoding_rs = "0.8"
+serialport = { version = "4.10", default-features = false }
+same-file = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "cookies", "blocking"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 arboard = "3"
@@ -53,6 +55,9 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2.0", features = ["v2_20"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", features = ["fs"] }
 
 [features]
 default = ["custom-protocol"]

@@ -76,6 +76,9 @@
              match wins. We list the NSIS default-key search first and the MSI InstallDir
              search second so that the MSI-specific path takes priority when both keys exist. -->
         <Property Id="INSTALLDIR">
+          <!-- Keep the original installation path on the first upgrade after the rename. -->
+          <RegistrySearch Id="LegacyViewerInstallDir" Root="HKCU" Key="Software\\{{manufacturer}}\\SSH Log Viewer" Name="InstallDir" Type="raw" />
+
           <!-- First attempt: Search for the default key value (this is how the nsis installer stores the path) -->
           <RegistrySearch Id="PrevInstallDirNoName" Root="HKCU" Key="Software\\{{manufacturer}}\\{{product_name}}" Type="raw" />
 
@@ -86,6 +89,9 @@
         <!-- launch app checkbox -->
         <!-- Only re-create the desktop shortcut during a major upgrade if the user still has it -->
         <Property Id="DESKTOPSHORTCUTEXISTS" Secure="yes">
+            <DirectorySearch Id="LegacyDesktopShortcutSearch" Path="[DesktopFolder]" Depth="0">
+                <FileSearch Id="LegacyDesktopShortcutFile" Name="SSH Log Viewer.lnk" />
+            </DirectorySearch>
             <DirectorySearch Id="DesktopShortcutSearch" Path="[DesktopFolder]" Depth="0">
                 <FileSearch Id="DesktopShortcutFile" Name="{{product_name}}.lnk" />
             </DirectorySearch>
@@ -122,6 +128,7 @@
             <Directory Id="DesktopFolder" Name="Desktop">
                 <Component Id="ApplicationShortcutDesktop" Guid="*">
                     <Condition>NOT WIX_UPGRADE_DETECTED OR DESKTOPSHORTCUTEXISTS</Condition>
+                    <RemoveFile Id="RemoveOldDesktopLink" Name="SSH Log Viewer.lnk" On="install" />
                     <Shortcut Id="ApplicationDesktopShortcut" Name="{{product_name}}" Description="Runs {{product_name}}" Target="[!Path]" WorkingDirectory="INSTALLDIR" />
                     <RemoveFolder Id="DesktopFolder" On="uninstall" />
                     <RegistryValue Root="HKCU" Key="Software\\{{manufacturer}}\\{{product_name}}" Name="Desktop Shortcut" Type="integer" Value="1" KeyPath="yes" />
@@ -131,6 +138,7 @@
                 <Directory Id="INSTALLDIR" Name="{{product_name}}"/>
             </Directory>
             <Directory Id="ProgramMenuFolder">
+                <Directory Id="OldViewerProgramsFolder" Name="SSH Log Viewer"/>
                 <Directory Id="ApplicationProgramsFolder" Name="{{product_name}}"/>
             </Directory>
         </Directory>
@@ -139,6 +147,7 @@
             <Component Id="RegistryEntries" Guid="*">
                 <!-- Windows Installed Apps provides the uninstall entry. Clean up the old link on upgrade. -->
                 <RemoveFile Id="RemoveLegacyUninstallShortcut" Name="Uninstall {{product_name}}.lnk" On="install" />
+                <RemoveFile Id="RemoveOldUninstallLink" Name="Uninstall SSH Log Viewer.lnk" On="install" />
                 <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
                 <RegistryKey Root="HKCU" Key="Software\\{{manufacturer}}\\{{product_name}}">
                     <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
@@ -190,6 +199,8 @@
 
         <DirectoryRef Id="ApplicationProgramsFolder">
             <Component Id="ApplicationShortcut" Guid="*">
+                <RemoveFile Id="RemoveOldMenuLink" Name="SSH Log Viewer.lnk" Directory="OldViewerProgramsFolder" On="install" />
+                <RemoveFolder Id="RemoveOldViewerMenu" Directory="OldViewerProgramsFolder" On="install" />
                 <Shortcut Id="ApplicationStartMenuShortcut"
                     Name="{{product_name}}"
                     Description="Runs {{product_name}}"

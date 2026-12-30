@@ -369,6 +369,9 @@ mark{color:var(--mark-text);border-radius:2px;padding:0 1px}
 
 .command-button-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border, #cbd5e1); border-radius: 4px; }
 .command-button-bar > .command-select { width: 140px; flex: 0 0 140px; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 9px; border-radius: 5px; background: var(--input); text-align: start; }
+.telnet-page[data-protocol="serial"] .telnet-commands { grid-template-columns: minmax(0, 1fr); }
+.telnet-page[data-protocol="serial"] .command-button-bar > .command-select { flex-basis: clamp(72px, 19%, 140px); min-width: 0; }
+.telnet-page[data-protocol="serial"] .command-buttons { min-width: 90px; }
 .command-select span { overflow: hidden; text-overflow: ellipsis; }
 .command-select::after { content: ""; width: 6px; height: 6px; flex-shrink: 0; margin: -3px 3px 0 0; border: solid var(--muted); border-width: 0 1px 1px 0; transform: rotate(45deg); }
 .command-select-popup { position: fixed; z-index: 109; box-sizing: border-box; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 5px; background: var(--input); box-shadow: 0 5px 16px #0003; }

@@ -1,3 +1,4 @@
+import type { TerminalProtocol } from './types';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CommandSelect } from './CommandSelect';
@@ -14,7 +15,53 @@ function buttonStyle(color?: string): React.CSSProperties | undefined {
   const luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
   return { background: color, borderColor: color, color: luminance > 0.179 ? '#000000' : '#ffffff' };
 }
-export function TelnetCommands({ onSend, settingsSlot, protocol = 'telnet', visible = true, streamSlot }: { streamSlot?(groups: Group[], device: string): React.ReactNode; onSend(text: string): void; settingsSlot: HTMLElement | null; protocol?: 'ssh' | 'telnet'; visible?: boolean }) {
+type CommandProps = {
+  streamSlot?(groups: Group[], device: string): React.ReactNode;
+  onSend(text: string): void;
+  settingsSlot: HTMLElement | null;
+  protocol?: TerminalProtocol;
+  visible?: boolean;
+};
+
+// The serial sidebar also mounts in SSH and log tabs. Do not take the initial
+// snapshot until a serial terminal or its command editor is actually opened.
+export function TelnetCommands(props: CommandProps) {
+  const [openEditor, setOpenEditor] = useState(false);
+  const [copyError, setCopyError] = useState('');
+  const [ready, setReady] = useState(props.protocol !== 'serial');
+  const requested = props.visible !== false || openEditor;
+  useEffect(() => {
+    if (ready || !requested) return;
+    try {
+      initializeSerialCommands();
+      setReady(true);
+    } catch {
+      setCopyError('串口命令初始化失败，请检查本地存储空间。Telnet 按钮未修改。');
+      setOpenEditor(false);
+    }
+  }, [ready, requested]);
+  if (props.protocol === 'serial' && !requested) {
+    return props.settingsSlot && createPortal(
+      <><button type="button" onClick={() => setOpenEditor(true)}>命令按钮 / 分组导入导出…</button>
+        {!ready && copyError && <small role="alert">{copyError}</small>}</>,
+      props.settingsSlot,
+    );
+  }
+  if (!ready) return copyError ? <small role="alert">{copyError}</small> : null;
+  return <CommandBar {...props} startEditing={openEditor} onFinish={() => setOpenEditor(false)} />;
+}
+
+function initializeSerialCommands() {
+  if (localStorage.getItem('serial-command-groups') !== null) return;
+  // Write groups last. Even an intentionally empty list marks a completed copy.
+  for (const suffix of ['devices', 'selected-device', 'streams', 'groups']) {
+    const saved = localStorage.getItem('telnet-command-' + suffix);
+    const target = 'serial-command-' + suffix;
+    if (saved !== null && localStorage.getItem(target) === null) localStorage.setItem(target, saved);
+  }
+}
+
+function CommandBar({ onSend, settingsSlot, protocol = 'telnet', visible = true, streamSlot, startEditing, onFinish }: CommandProps & { startEditing: boolean; onFinish(): void }) {
   const key = protocol + '-command-groups';
   const mapHistoryKey = protocol + '-map-filename-history';
   const [groups, setGroups] = useState<Group[]>(() => {
@@ -84,7 +131,8 @@ export function TelnetCommands({ onSend, settingsSlot, protocol = 'telnet', visi
     }).map(command => ({ source, command }))) : [];
   const [menu, setMenu] = useState<{ id?: string; x: number; y: number } | null>(null);
   const [addingGroup, setAddingGroup] = useState(false);
-  const [manage, setManage] = useState(false);
+  const [manage, setManage] = useState(startEditing);
+  useEffect(() => { if (startEditing && !manage) onFinish(); }, [startEditing, manage, onFinish]);
   const [quickAdd, setQuickAdd] = useState(false);
   const [singleEdit, setSingleEdit] = useState(false);
   const [adjustGroups, setAdjustGroups] = useState(false);
@@ -255,7 +303,7 @@ export function TelnetCommands({ onSend, settingsSlot, protocol = 'telnet', visi
 
     </div>
     {visible && searchTerms.length > 0 && <section className="command-search-results" aria-label="命令搜索结果">
-      <small role="status">找到 {searchResults.length} 条命令 · {protocol.toUpperCase()} 全部设备与分组</small>
+      <small role="status">找到 {searchResults.length} 条命令 · {protocol === 'serial' ? '串口' : protocol.toUpperCase()} 全部设备与分组</small>
       {searchResults.map(({ source, command }) => <button type="button" className="command-search-result" key={source.id + ':' + command.id} title={command.text} onClick={() => { chooseDevice(source.device || ''); setActive(source.id); sendCommand(command); }}>
         <span><strong>{command.name}</strong><small>{source.device || '未分类'} / {source.name}{commandVariables(command.text).length > 0 ? ' · 需填写参数' : ''}</small></span>
         <code>{command.text}</code>

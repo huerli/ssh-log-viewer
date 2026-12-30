@@ -5,7 +5,7 @@ set "SSH_LOG_VIEWER_EXE=%~dp0src-tauri\target\release-fast\ssh-log-viewer.exe"
 
 powershell.exe -NoProfile -NonInteractive -Command "if (Get-Process -Name ssh-log-viewer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:SSH_LOG_VIEWER_EXE }) { exit 1 }; exit 0"
 if errorlevel 1 (
-  echo SSH Log Viewer is already running from this build. Close its window before rebuilding.
+  echo Log Viewer is already running from this build. Close its window before rebuilding.
   exit /b 1
 )
 

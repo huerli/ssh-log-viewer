@@ -3,6 +3,7 @@
     "targets": ["msi"],
     "windows": {
       "wix": {
+        "upgradeCode": "054ace99-e93e-554c-be02-bf8a67f2afab",
         "template": "windows/msi.wxs"
       }
     }

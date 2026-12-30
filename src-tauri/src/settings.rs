@@ -93,10 +93,14 @@ pub struct AppConfig {
     pub ssh_log_mode: String,
     #[serde(default = "default_log_mode")]
     pub telnet_log_mode: String,
+    #[serde(default = "default_log_mode")]
+    pub serial_log_mode: String,
     #[serde(default)]
     pub ssh_enabled: bool,
     #[serde(default = "default_true")]
     pub telnet_enabled: bool,
+    #[serde(default = "default_true")]
+    pub serial_enabled: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
@@ -134,7 +138,9 @@ pub fn default_downloads_dir() -> PathBuf {
 }
 
 pub fn default_directories() -> Directories {
-    let base = default_downloads_dir().join("SSH Log Viewer");
+    let downloads = default_downloads_dir();
+    let previous = downloads.join("SSH Log Viewer");
+    let base = if previous.is_dir() { previous } else { downloads.join("Log Viewer") };
     Directories {
         download: base.join("downloads").to_string_lossy().into_owned(),
         extract: base.join("extracted").to_string_lossy().into_owned(),
@@ -152,8 +158,10 @@ impl Default for AppConfig {
             log_font: LogFont::default(),
             ssh_log_mode: default_log_mode(),
             telnet_log_mode: default_log_mode(),
+            serial_log_mode: default_log_mode(),
             ssh_enabled: false,
             telnet_enabled: true,
+            serial_enabled: true,
             auto_check_updates: true,
             search_history: Vec::new(),
             last_profile_name: String::new(),

@@ -2,9 +2,21 @@ export type JumpProfile = { name?: string; enabled: boolean; host: string; port:
 export type Profile = { name: string; host: string; port: number; username: string; auth: string; keyPath: string; password?: string; passphrase?: string; rememberPassword?: boolean; hasPassword?: boolean; jump?: JumpProfile; jumpName?: string };
 /** Stable identifier for a workspace connection/log tab. Kept separate from
  * document ids because a tab can replace its open document while retaining
- * the same SSH/Telnet session. */
+ * the same terminal session. */
 export type SessionId = string;
-export type SessionKind = 'ssh' | 'telnet' | 'local';
+export type TerminalProtocol = 'ssh' | 'telnet' | 'serial';
+export type SessionKind = TerminalProtocol | 'local';
+export type SerialNode = {
+  id: string;
+  name: string;
+  port: string;
+  baud: number;
+  bits: 5 | 6 | 7 | 8;
+  parity: 'N' | 'E' | 'O';
+  stop: 1 | 2;
+  flow: 'none' | 'hardware' | 'software';
+  end: 'CRLF' | 'CR' | 'LF' | 'NONE';
+};
 export type WorkspaceTab = { id: SessionId; kind: SessionKind; title: string; connectionName?: string; profileName?: string };
 export type Bookmark = { line: number; note: string; color: string };
 export type SqliteResult = { tables: { name: string; type: string; sql: string | null }[]; columns?: { name: string; type: string; notnull: number; dflt_value: string | null; pk: number }[]; rows?: Record<string, string | number | null>[]; hasMore?: boolean; total?: number; offset?: number };
@@ -61,13 +73,20 @@ declare global {
       openUpdateRelease(): Promise<UpdateState>;
       revealUpdateInstaller(): Promise<UpdateState>;
       saveUpdatePreferences(enabled: boolean): Promise<UpdateState>;
-      terminalMode(mode: 'ssh' | 'telnet'): Promise<void>;
+      terminalMode(mode: TerminalProtocol): Promise<void>;
       sshTerminalOpen(cols: number, rows: number): Promise<unknown>;
       sshTerminalWrite(text: string): Promise<void>;
       sshTerminalResize(cols: number, rows: number): Promise<void>;
       sshTerminalClose(): Promise<void>;
       sshTerminalRecording(mode: string, append: boolean): Promise<string | null>;
       sshTerminalSaveOutput(): Promise<string | null>;
+      serialPorts(): Promise<{ path: string; description: string }[]>;
+      confirmSerialNodeDelete(name: string): Promise<boolean>;
+      serialConnect(node: SerialNode): Promise<void>;
+      serialWrite(text: string): Promise<void>;
+      serialClose(): Promise<void>;
+      serialRecording(mode: string, append: boolean): Promise<string | null>;
+      serialSaveOutput(): Promise<string | null>;
       telnetRecording(mode: string, append: boolean): Promise<string | null>;
       telnetSaveOutput(): Promise<string | null>;
       webTelnetPassword(address: string, username: string, password: string, remember: boolean): Promise<boolean>;
@@ -80,7 +99,7 @@ declare global {
       telnetWrite(text: string): Promise<void>;
       telnetClose(): Promise<void>;
       downloadedFiles(): Promise<string[]>;
-      settings(): Promise<{ sshLogMode?: string; telnetLogMode?: string; sshEnabled?: boolean; telnetEnabled?: boolean; searchHistory?: string[]; profiles: Profile[]; theme?: string; logFont?: LogFont; version?: string; selectedProfile?: string; directories: { download: string; extract: string }; jumpProfiles: JumpProfile[]; selectedJump?: string; localPaths?: string[] }>;
+      settings(): Promise<{ sshLogMode?: string; telnetLogMode?: string; serialLogMode?: string; serialEnabled?: boolean; sshEnabled?: boolean; telnetEnabled?: boolean; searchHistory?: string[]; profiles: Profile[]; theme?: string; logFont?: LogFont; version?: string; selectedProfile?: string; directories: { download: string; extract: string }; jumpProfiles: JumpProfile[]; selectedJump?: string; localPaths?: string[] }>;
       openFolder(path: string): Promise<void>;
       exportSearchResults(data: SearchResult & { query: string; file?: string; regex: boolean; caseSensitive: boolean; partial: boolean }): Promise<{ path: string; count: number } | null>;
       copyText(text: string): Promise<void>;
@@ -89,7 +108,7 @@ declare global {
       saveSearchHistory(history: string[]): Promise<string[]>;
       saveTheme(theme: string): Promise<string>;
       saveLogFont(font: LogFont): Promise<LogFont>;
-      saveFeatureEnabled(feature: 'ssh' | 'telnet', enabled: boolean): Promise<boolean>;
+      saveFeatureEnabled(feature: TerminalProtocol, enabled: boolean): Promise<boolean>;
       deleteProfile(name: string): Promise<Profile[] | null>;
       deleteJumpProfile(name: string): Promise<{ profiles: Profile[]; jumpProfiles: JumpProfile[] } | null>;
       saveProfile(profile: Profile, editingId?: string): Promise<Profile[]>;

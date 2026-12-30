@@ -2,7 +2,7 @@
   "name": "ssh-log-viewer",
   "version": "0.0.66",
   "packageManager": "pnpm@11.25.0",
-  "description": "SSH remote log viewer with disk-backed indexing (pure Rust + Tauri v2)",
+  "description": "Log viewer and terminal for SSH, Telnet and serial ports",
   "private": true,
   "scripts": {
     "dev": "vite --host 127.0.0.1",

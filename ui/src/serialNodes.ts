@@ -1,0 +1,61 @@
+import type { SerialNode } from './types';
+
+const storageKey = 'serial-nodes';
+const changed = 'serial-nodes-changed';
+
+export const serialFlowLabels = { none: '无流控', hardware: 'RTS/CTS', software: 'XON/XOFF' };
+export const serialLineEndings = { CRLF: '\r\n', CR: '\r', LF: '\n', NONE: '' };
+
+export function serialSummary(node: SerialNode) {
+  return [node.baud, node.bits + node.parity + node.stop, serialFlowLabels[node.flow], node.end === 'NONE' ? '无换行' : node.end].join(' · ');
+}
+
+function valid(node: SerialNode) {
+  return node && typeof node.id === 'string' && !!node.id && typeof node.name === 'string' && !!node.name.trim()
+    && [...node.name].length <= 200 && typeof node.port === 'string' && !!node.port.trim()
+    && Number.isInteger(node.baud) && node.baud >= 1 && node.baud <= 4_000_000
+    && [5, 6, 7, 8].includes(node.bits) && ['N', 'E', 'O'].includes(node.parity)
+    && [1, 2].includes(node.stop) && Object.hasOwn(serialFlowLabels, node.flow)
+    && Object.hasOwn(serialLineEndings, node.end);
+}
+
+function storedNodes(): SerialNode[] {
+  const value: unknown = JSON.parse(localStorage.getItem(storageKey) || '[]');
+  if (!Array.isArray(value) || !value.every(valid)) throw new Error('已保存的串口节点格式无效。');
+  return value;
+}
+
+export function readSerialNodes(): SerialNode[] {
+  try { return storedNodes(); } catch { return []; }
+}
+
+export function subscribeSerialNodes(refresh: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === storageKey) refresh();
+  };
+  window.addEventListener(changed, refresh);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(changed, refresh);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+export async function updateSerialNode(id: string, node?: SerialNode) {
+  function write() {
+    const nodes = storedNodes();
+    const index = nodes.findIndex(item => item.id === id);
+    if (index < 0 && (id || !node)) throw new Error('该串口节点已被删除，请重新选择。');
+    if (!node) nodes.splice(index, 1);
+    else {
+      if (!valid(node)) throw new Error('请填写名称（最多 200 个字符）、串口和有效参数。');
+      if (nodes.some(item => item.id !== id && item.name === node.name)) throw new Error('已有同名串口节点，请更换名称。');
+      if (index < 0) nodes.push(node);
+      else nodes[index] = node;
+    }
+    localStorage.setItem(storageKey, JSON.stringify(nodes));
+    window.dispatchEvent(new Event(changed));
+  }
+  if (navigator.locks) await navigator.locks.request(storageKey, write);
+  else write();
+}

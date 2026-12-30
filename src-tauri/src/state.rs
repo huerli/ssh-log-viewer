@@ -1,14 +1,14 @@
 use crate::log_core::LogIndex;
 use crate::pcap::CaptureData;
-use crate::settings::{
-    create_session_log_file, strip_vt_and_control, AppConfig, CredentialStore,
-};
+use crate::serial::SerialClient;
+use crate::session_log::SessionLog;
+use crate::settings::{AppConfig, CredentialStore};
 use crate::ssh_client::SshSessionHandle;
 use crate::telnet::TelnetClient;
 use crate::terminal::SshTerminalManager;
 use crate::updater::UpdaterManager;
 use crate::web_telnet::{WebLoginSession, WebTelnetClient};
-use chrono::{DateTime, Local, Utc};
+use chrono::Utc;
 use russh_sftp::client::SftpSession;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -73,14 +73,6 @@ impl OpenDocument {
     }
 }
 
-#[derive(Clone)]
-pub struct TelnetOutputState {
-    pub root: PathBuf,
-    pub target: String,
-    pub started: DateTime<Local>,
-    pub file: Option<PathBuf>,
-}
-
 pub struct SessionRuntime {
     pub id: String,
     pub closing: AtomicBool,
@@ -103,8 +95,9 @@ pub struct SessionRuntime {
     pub web_telnet: Arc<WebTelnetClient>,
     pub web_telnet_active: AtomicBool,
     pub web_login_session: Mutex<Option<WebLoginSession>>,
-    pub telnet_output: Arc<Mutex<Option<TelnetOutputState>>>,
-    pub telnet_log_lock: Arc<tokio::sync::Mutex<()>>,
+    pub telnet_output: Arc<SessionLog>,
+    pub serial: SerialClient,
+    pub serial_output: Arc<SessionLog>,
     pub telnet_conn_ctx: Arc<Mutex<String>>,
 }
 
@@ -134,27 +127,25 @@ impl SessionRuntime {
             }
         }
 
-        let telnet_output: Arc<Mutex<Option<TelnetOutputState>>> = Arc::new(Mutex::new(None));
-        let telnet_log_lock = Arc::new(tokio::sync::Mutex::new(()));
         let telnet_conn_ctx = Arc::new(Mutex::new(String::new()));
 
-        let sid_ssh = id.clone();
-        let app_ssh = app.clone();
-        let ssh_emit = Arc::new(move |mut payload: Value| {
+        let session_id = id.clone();
+        let session_app = app.clone();
+        let emit: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |mut payload: Value| {
             if let Some(obj) = payload.as_object_mut() {
-                obj.insert("sessionId".to_string(), json!(sid_ssh));
+                obj.insert("sessionId".to_string(), json!(session_id));
             }
-            let _ = app_ssh.emit("viewer-event", payload);
+            let _ = session_app.emit("viewer-event", payload);
         });
 
-        let extracted_ssh = Arc::clone(&extracted_files);
-        let sid_ssh_log = id.clone();
-        let app_ssh_log = app.clone();
-        let ssh_on_log = Arc::new(move |file: String| {
-            extracted_ssh.lock().unwrap().insert(file);
-            let _ = app_ssh_log.emit(
+        let extracted_log = Arc::clone(&extracted_files);
+        let sid_log = id.clone();
+        let app_log = app.clone();
+        let on_log: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |file: String| {
+            extracted_log.lock().unwrap().insert(file);
+            let _ = app_log.emit(
                 "viewer-event",
-                json!({ "type": "local-files-changed", "sessionId": sid_ssh_log }),
+                json!({ "type": "local-files-changed", "sessionId": sid_log }),
             );
         });
 
@@ -168,17 +159,27 @@ impl SessionRuntime {
             }
         });
 
-        let ssh_terminal = Arc::new(SshTerminalManager::new(ssh_emit, ssh_on_log, ssh_get_mode));
+        let ssh_terminal = Arc::new(SshTerminalManager::new(emit.clone(), on_log.clone(), ssh_get_mode));
+        let serial_output = Arc::new(SessionLog::new("serial", emit.clone(), on_log.clone()));
+        let telnet_output = Arc::new(SessionLog::new("telnet", emit.clone(), on_log));
 
-        let sid_tel = id.clone();
-        let app_tel = app.clone();
+        let emit_serial = emit.clone();
+        let out_serial = Arc::clone(&serial_output);
+        let cfg_serial = Arc::clone(&config);
+        let serial = SerialClient::new(Arc::new(move |payload| {
+            if payload["type"] == "serial-data" {
+                let mode = cfg_serial.lock().unwrap().serial_log_mode.clone();
+                out_serial.record(&mode, payload["message"].as_str().unwrap_or_default());
+            }
+            emit_serial(payload);
+        }));
+
         let cfg_tel = Arc::clone(&config);
         let out_tel = Arc::clone(&telnet_output);
-        let extracted_tel = Arc::clone(&extracted_files);
         let ctx_tel = Arc::clone(&telnet_conn_ctx);
         let logs_dir_tel = logs_dir.clone();
 
-        let telnet_emit = Arc::new(move |mut payload: Value| {
+        let telnet_emit = Arc::new(move |payload: Value| {
             let ev_type = payload
                 .get("type")
                 .and_then(|v| v.as_str())
@@ -212,88 +213,10 @@ impl SessionRuntime {
             }
 
             if ev_type == "telnet-data" {
-                let mode = {
-                    let m = cfg_tel.lock().unwrap().telnet_log_mode.clone();
-                    if m.is_empty() {
-                        "printable".to_string()
-                    } else {
-                        m
-                    }
-                };
-                if mode != "none" {
-                    let text = if mode == "printable" {
-                        strip_vt_and_control(&ev_msg)
-                    } else {
-                        ev_msg.clone()
-                    };
-                    if !text.is_empty() {
-                        let mut out_guard = out_tel.lock().unwrap();
-                        if let Some(ref mut out_state) = *out_guard {
-                            if let Some(ref existing) = out_state.file {
-                                let res = OpenOptions::new()
-                                    .create(true)
-                                    .append(true)
-                                    .open(existing)
-                                    .and_then(|mut f| f.write_all(text.as_bytes()));
-                                if let Err(err) = res {
-                                    let _ = app_tel.emit(
-                                        "viewer-event",
-                                        json!({
-                                            "type": "telnet-log-error",
-                                            "message": format!("日志写入失败：{err}"),
-                                            "sessionId": sid_tel,
-                                        }),
-                                    );
-                                }
-                            } else {
-                                match create_session_log_file(
-                                    &out_state.root,
-                                    "telnet",
-                                    &out_state.target,
-                                    out_state.started,
-                                    &text,
-                                ) {
-                                    Ok(file) => {
-                                        let file_str = file.to_string_lossy().into_owned();
-                                        out_state.file = Some(file);
-                                        extracted_tel.lock().unwrap().insert(file_str.clone());
-                                        let _ = app_tel.emit(
-                                            "viewer-event",
-                                            json!({
-                                                "type": "local-files-changed",
-                                                "sessionId": sid_tel,
-                                            }),
-                                        );
-                                        let _ = app_tel.emit(
-                                            "viewer-event",
-                                            json!({
-                                                "type": "telnet-log-file",
-                                                "file": file_str,
-                                                "sessionId": sid_tel,
-                                            }),
-                                        );
-                                    }
-                                    Err(err) => {
-                                        let _ = app_tel.emit(
-                                            "viewer-event",
-                                            json!({
-                                                "type": "telnet-log-error",
-                                                "message": format!("日志写入失败：{err}"),
-                                                "sessionId": sid_tel,
-                                            }),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                let mode = cfg_tel.lock().unwrap().telnet_log_mode.clone();
+                out_tel.record(&mode, &ev_msg);
             }
-
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert("sessionId".to_string(), json!(sid_tel));
-            }
-            let _ = app_tel.emit("viewer-event", payload);
+            emit(payload);
         });
 
         let telnet = Arc::new(TelnetClient::new(telnet_emit.clone()));
@@ -322,7 +245,8 @@ impl SessionRuntime {
             web_telnet_active: AtomicBool::new(false),
             web_login_session: Mutex::new(None),
             telnet_output,
-            telnet_log_lock,
+            serial,
+            serial_output,
             telnet_conn_ctx,
         })
     }

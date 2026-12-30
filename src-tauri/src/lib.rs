@@ -3,6 +3,8 @@ pub mod legacy_storage;
 pub mod log_core;
 pub mod pcap;
 mod profile_nodes;
+mod serial;
+mod session_log;
 pub mod settings;
 pub mod sftp_ops;
 pub mod sqlite_reader;
@@ -32,7 +34,7 @@ use crate::sftp_ops::{
 };
 use crate::sqlite_reader::{is_sqlite_file, read_sqlite};
 use crate::ssh_client::{connect_session, exec_command, ProgressFn};
-use crate::state::{AppState, ConnectionOrigin, DocumentFilter, OpenDocument, SessionRuntime, TelnetOutputState};
+use crate::state::{AppState, ConnectionOrigin, DocumentFilter, OpenDocument, SessionRuntime};
 use crate::updater::open_in_os;
 use crate::web_telnet::{get_telnet_token, normalize_web_address, search_devices, web_login};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -1500,6 +1502,8 @@ async fn dispatch_method(
             Ok(json!({
                 "sshLogMode": if cfg.ssh_log_mode.is_empty() { "printable" } else { &cfg.ssh_log_mode },
                 "telnetLogMode": if cfg.telnet_log_mode.is_empty() { "printable" } else { &cfg.telnet_log_mode },
+                "serialLogMode": if cfg.serial_log_mode.is_empty() { "printable" } else { &cfg.serial_log_mode },
+                "serialEnabled": cfg.serial_enabled,
                 "sshEnabled": cfg.ssh_enabled,
                 "telnetEnabled": cfg.telnet_enabled,
                 "searchHistory": cfg.search_history,
@@ -1518,16 +1522,28 @@ async fn dispatch_method(
         "saveFeatureEnabled" => {
             let feature = arg_str(&args, 0);
             let enabled = arg_bool(&args, 1, false);
-            let mut cfg = state.config.lock().unwrap();
-            match feature.as_str() {
-                "ssh" => cfg.ssh_enabled = enabled,
-                "telnet" => {
-                    cfg.telnet_enabled = enabled;
-                    session.web_telnet.set_periodic_send_available(enabled);
+            {
+                let mut cfg = state.config.lock().unwrap();
+                match feature.as_str() {
+                    "ssh" => cfg.ssh_enabled = enabled,
+                    "telnet" => {
+                        cfg.telnet_enabled = enabled;
+                        session.web_telnet.set_periodic_send_available(enabled);
+                    }
+                    "serial" => cfg.serial_enabled = enabled,
+                    _ => return Err("未知功能".to_string()),
                 }
-                _ => return Err("未知功能".to_string()),
+                cfg.save(&state.config_path)?;
             }
-            cfg.save(&state.config_path)?;
+            if feature == "serial" && !enabled {
+                let sessions: Vec<_> = state.sessions.lock().unwrap().values().cloned().collect();
+                for item in &sessions {
+                    item.serial.shutdown();
+                }
+                for item in &sessions {
+                    item.serial.close().await;
+                }
+            }
             Ok(json!(enabled))
         }
         "saveTheme" => {
@@ -1904,9 +1920,10 @@ async fn dispatch_method(
             ).await?;
             Ok(json!(jumps))
         }
-        "confirmTelnetNodeDelete" => {
+        "confirmTelnetNodeDelete" | "confirmSerialNodeDelete" => {
+            let title = if method == "confirmSerialNodeDelete" { "删除串口节点" } else { "删除 Telnet 节点" };
             let name = arg_str(&args, 0);
-            Ok(json!(confirm_dialog(&app, "删除 Telnet 节点", &format!("删除节点“{name}”？"), "删除").await))
+            Ok(json!(confirm_dialog(&app, title, &format!("删除节点“{name}”？"), "删除").await))
         }
         "deleteProfile" => {
             let _edit = state.profile_edits.lock().await;
@@ -3971,7 +3988,7 @@ async fn dispatch_method(
         // --- SSH Terminal ---
         "terminalMode" => {
             let mode = arg_str(&args, 0);
-            if mode != "ssh" && mode != "telnet" {
+            if !matches!(mode.as_str(), "ssh" | "telnet" | "serial") {
                 return Err("终端模式无效".to_string());
             }
             *session.terminal_mode.lock().unwrap() = mode.clone();
@@ -4076,6 +4093,33 @@ async fn dispatch_method(
             Ok(json!(chosen))
         }
 
+        // --- Physical serial ports ---
+        "serialPorts" => tokio::task::spawn_blocking(serial::list_ports)
+            .await
+            .map_err(|e| format!("枚举串口失败：{e}"))?,
+        "serialConnect" => {
+            let node = serde_json::from_value(args.into_iter().next().unwrap_or(Value::Null))
+                .map_err(|_| "串口节点参数无效".to_string())?;
+            *session.terminal_mode.lock().unwrap() = "serial".to_string();
+            session.serial.connect(node, |target| {
+                let cfg = state.config.lock().unwrap();
+                if session.closing.load(Ordering::Acquire) || !cfg.serial_enabled {
+                    return Err("串口功能已关闭".to_string());
+                }
+                session.serial_output.start(PathBuf::from(&cfg.directories.download), target);
+                Ok(())
+            }).await?;
+            Ok(Value::Null)
+        }
+        "serialWrite" => {
+            session.serial.write(arg_str(&args, 0)).await?;
+            Ok(Value::Null)
+        }
+        "serialClose" => {
+            session.serial.close().await;
+            Ok(Value::Null)
+        }
+
         // --- Direct Telnet & Web Telnet ---
         "telnetConnect" => {
             let host = arg_str(&args, 0);
@@ -4103,12 +4147,7 @@ async fn dispatch_method(
             session.telnet.close();
             let dl_dir = PathBuf::from(state.config.lock().unwrap().directories.download.clone());
             session.check_terminal_token(token)?;
-            *session.telnet_output.lock().unwrap() = Some(TelnetOutputState {
-                root: dl_dir,
-                target: telnet_log_target_direct(&host, port as u16, &name),
-                started: Local::now(),
-                file: None,
-            });
+            session.telnet_output.start(dl_dir, telnet_log_target_direct(&host, port as u16, &name));
             session.telnet.connect(&host, port as u16).await?;
             session.check_terminal_token(token)?;
             Ok(json!(true))
@@ -4133,64 +4172,62 @@ async fn dispatch_method(
             );
             Ok(Value::Null)
         }
-        "telnetRecording" => {
+        "telnetRecording" | "serialRecording" => {
             let mode = arg_str(&args, 0);
             let append = arg_bool(&args, 1, true);
             if !matches!(mode.as_str(), "none" | "printable" | "all") {
                 return Err("日志类型无效".to_string());
             }
-            {
+            let output = {
                 let mut cfg = state.config.lock().unwrap();
-                cfg.telnet_log_mode = mode.clone();
+                let output = if method == "serialRecording" {
+                    cfg.serial_log_mode = mode.clone();
+                    &session.serial_output
+                } else {
+                    cfg.telnet_log_mode = mode.clone();
+                    &session.telnet_output
+                };
                 cfg.save(&state.config_path)?;
-            }
-            let file_opt = {
-                let _lock = session.telnet_log_lock.lock().await;
-                let guard = session.telnet_output.lock().unwrap();
-                let f = guard.as_ref().and_then(|o| o.file.clone());
-                if mode != "none" && !append {
-                    if let Some(ref p) = f {
-                        fs::write(p, "").map_err(|e| format!("清空 Telnet 日志失败: {e}"))?;
-                    }
-                }
-                f.map(|p| p.to_string_lossy().into_owned())
+                output
             };
+            let file = if mode == "none" { None } else { output.apply(append)? };
             state.emit_session(&app, &session.id, json!({ "type": "local-files-changed" }));
-            if mode == "none" {
-                Ok(Value::Null)
-            } else {
-                Ok(file_opt.map(Value::String).unwrap_or(Value::Null))
-            }
+            Ok(json!(file))
         }
-        "telnetSaveOutput" => {
-            let (file, target) = {
-                let _lock = session.telnet_log_lock.lock().await;
-                let guard = session.telnet_output.lock().unwrap();
-                let out = guard
-                    .as_ref()
-                    .ok_or_else(|| "尚无 Telnet 会话输出".to_string())?;
-                let file = out
-                    .file
-                    .clone()
-                    .ok_or_else(|| "尚无 Telnet 会话输出".to_string())?;
-                (file, out.target.clone())
+        "telnetSaveOutput" | "serialSaveOutput" => {
+            let (protocol, label, output) = if method == "serialSaveOutput" {
+                ("serial", "串口", &session.serial_output)
+            } else {
+                ("telnet", "Telnet", &session.telnet_output)
             };
+            let (file, target) = output.current().ok_or_else(|| format!("尚无 {label} 会话输出"))?;
             let ts = Utc::now()
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
                 .replace([':', '.'], "-");
             let Some(chosen) = pick_save_file(
                 &app,
-                "保存 Telnet 输出",
+                &format!("保存 {label} 输出"),
                 &default_downloads_dir(),
-                &format!("telnet-{}-{ts}.txt", terminal_log_target(&target)),
+                &format!("{protocol}-{}-{ts}.txt", terminal_log_target(&target)),
                 &[("文本日志", &["txt", "log"])],
             )
             .await
             else {
                 return Ok(Value::Null);
             };
-            let _lock = session.telnet_log_lock.lock().await;
-            fs::copy(&file, &chosen).map_err(|e| format!("保存 Telnet 输出失败: {e}"))?;
+            let destination = chosen.clone();
+            tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                if Path::new(&destination).exists() && same_file::is_same_file(&file, &destination)? {
+                    return Ok(());
+                }
+                let source = File::open(file)?;
+                let length = source.metadata()?.len();
+                std::io::copy(&mut source.take(length), &mut File::create(destination)?)?;
+                Ok(())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("保存 {label} 输出失败：{e}"))?;
             Ok(json!(chosen))
         }
         "webTelnetPassword" => {
@@ -4283,12 +4320,7 @@ async fn dispatch_method(
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             session.check_terminal_token(attempt)?;
-            *session.telnet_output.lock().unwrap() = Some(TelnetOutputState {
-                root: dl_dir,
-                target: telnet_log_target_web(&device, &address, name, dev_name),
-                started: Local::now(),
-                file: None,
-            });
+            session.telnet_output.start(dl_dir, telnet_log_target_web(&device, &address, name, dev_name));
             if token.is_empty() {
                 let login = session
                     .web_login_session
@@ -4348,6 +4380,7 @@ async fn viewer_invoke(
         let id = arg_str(&args, 0);
         if let Some(session) = state.get_session(&id) {
             session.closing.store(true, Ordering::SeqCst);
+            session.serial.close().await;
             session.cancel_terminal_pending();
             session.telnet.close();
             session.web_telnet.close();
@@ -4456,7 +4489,7 @@ pub fn run() {
     configure_linux_webkit();
     toolbox_updater::ensure_linux_desktop_icon(
         "ssh-log-viewer",
-        "SSH Log Viewer",
+        "Log Viewer",
         include_bytes!("../icons/icon.png"),
     );
     tauri::Builder::default()
@@ -4502,14 +4535,35 @@ pub fn run() {
             });
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            // A reloaded WebView no longer owns its old tabs. Release exclusive ports.
+            if payload.event() == tauri::webview::PageLoadEvent::Started && webview.label() == "main" {
+                if let Some(state) = webview.try_state::<Arc<AppState>>() {
+                    state.sessions.lock().unwrap().retain(|_, session| {
+                        if *session.terminal_mode.lock().unwrap() != "serial" {
+                            return true;
+                        }
+                        // A dedicated tab's UUID will not be reused by the new page.
+                        session.closing.store(true, Ordering::Release);
+                        session.serial.shutdown();
+                        session.close_document(&state.cache_root);
+                        false
+                    });
+                }
+            }
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 if let Some(state) = window.try_state::<Arc<AppState>>() {
+                    for session in state.sessions.lock().unwrap().values() {
+                        session.closing.store(true, Ordering::Release);
+                        session.serial.shutdown();
+                    }
                     let _ = fs::remove_dir_all(&state.cache_root);
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![viewer_invoke])
         .run(tauri::generate_context!())
-        .expect("error while running SSH Log Viewer");
+        .expect("error while running Log Viewer");
 }

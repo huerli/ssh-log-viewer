@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SSH Log Viewer",
+  "productName": "Log Viewer",
   "version": "0.0.66",
   "identifier": "com.teee.sshlogviewer",
   "build": {
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "SSH Log Viewer",
+        "title": "Log Viewer",
         "width": 1440,
         "height": 940,
         "minWidth": 1000,
@@ -34,11 +34,6 @@
       "icons/icon.png",
       "icons/icon.ico",
       "icons/icon.icns"
-    ],
-    "linux": {
-      "deb": {
-        "desktopTemplate": null
-      }
-    }
+    ]
   }
 }

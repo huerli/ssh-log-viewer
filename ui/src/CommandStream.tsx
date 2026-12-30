@@ -1,3 +1,4 @@
+import type { TerminalProtocol } from './types';
 import React, { useEffect, useRef, useState } from 'react';
 import { startCommandStream } from '../shared/command-stream.mjs';
 import { commandVariables, renderCommand } from '../shared/telnet-commands.mjs';
@@ -14,7 +15,7 @@ function readFlows(key: string): Flow[] {
   } catch { return []; }
 }
 const dragType = 'application/x-viewer-command-stream';
-export function CommandStream({ enabled, send, groups, protocol }: { protocol: 'ssh' | 'telnet'; enabled: boolean; send(command: string): Promise<void>; groups: Group[] }) {
+export function CommandStream({ enabled, send, groups, protocol }: { protocol: TerminalProtocol; enabled: boolean; send(command: string, signal?: AbortSignal): Promise<void>; groups: Group[] }) {
   const storageKey = protocol + '-command-streams';
   const [flows, setFlows] = useState(() => readFlows(storageKey));
   const [selectedFlow, setSelectedFlow] = useState('');
@@ -105,12 +106,14 @@ export function CommandStream({ enabled, send, groups, protocol }: { protocol: '
         try {
           const commands = steps.map(step => ({ text: renderCommand(step.text, step.values), interval: step.interval }));
           setRunning(true); setMessage('正在发送…');
-          cancel.current = startCommandStream({ commands, repeat,
-            send: command => sender.current(command),
+          const controller = new AbortController();
+          const stopStream = startCommandStream({ commands, repeat,
+            send: command => sender.current(command, controller.signal),
             onProgress: count => setMessage(`已发送 ${count} 条命令`),
             onDone: () => { cancel.current = null; setRunning(false); setMessage(`已完成，共发送 ${commands.length} 条命令`); },
             onError: error => { cancel.current = null; setRunning(false); setMessage('执行停止：' + String(error)); },
           });
+          cancel.current = () => { controller.abort(); stopStream(); };
         } catch (error) { setRunning(false); setMessage(String(error)); }
       }}>
         <div className="panel-title"><strong>流式执行命令</strong><button type="button" aria-label="关闭流式执行" onClick={() => setOpen(false)}>×</button></div>
@@ -118,7 +121,7 @@ export function CommandStream({ enabled, send, groups, protocol }: { protocol: '
           <label>已保存执行流<select aria-label="已保存执行流" disabled={running} value={flows.some(flow => flow.id === selectedFlow) ? selectedFlow : ''} onChange={e => loadFlow(e.target.value)}><option value="">选择执行流…</option>{flows.map(flow => <option key={flow.id} value={flow.id}>{flow.name} · {flow.steps.length} 步</option>)}</select></label>
           <label>执行流名称<input aria-label="执行流名称" disabled={running} value={flowName} onChange={e => setFlowName(e.target.value)} placeholder="例如：设备巡检" /></label>
           <div className="inline"><button type="button" disabled={running || !flowName.trim() || !steps.length} onClick={() => saveFlow(false)}>{selectedFlow ? '保存修改' : '保存执行流'}</button><button type="button" disabled={running || !selectedFlow || !flowName.trim() || !steps.length} onClick={() => saveFlow(true)}>另存为新流</button><button type="button" disabled={running || !selectedFlow} onClick={deleteFlow}>删除已保存流</button></div>
-          <small>保存按钮顺序、命令内容、间隔、变量值和循环设置；SSH 与 Telnet 分开保存，重启后可选择加载。修改后需点击保存。</small>
+          <small>保存按钮顺序、命令内容、间隔、变量值和循环设置；SSH、Telnet 和串口分别保存，重启后可选择加载。修改后需点击保存。</small>
         </div>
         <div className="stream-source"><div className="inline"><label>命令分组<select aria-label="流式命令分组" value={group?.id || ''} onChange={e => setGroupId(e.target.value)}>{groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label><label>新增步骤默认间隔（毫秒）<input aria-label="命令发送间隔" type="number" min={10} max={86400000} required disabled={running} value={interval} onChange={e => setInterval(Number(e.target.value))} /></label></div>
           <p className="hint">点击命令按钮，或拖入下方执行队列；同一按钮可多次添加。</p>

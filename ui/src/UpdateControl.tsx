@@ -31,7 +31,7 @@ export function UpdateControl({ settingsOpen }: { settingsOpen: boolean }) {
 
   useEffect(() => {
     const instance = window.ToolboxUpdaterDialog?.create({
-      appName: 'SSH Log Viewer',
+      appName: 'Log Viewer',
       trigger: triggerRef.current,
       currentVersion: __APP_VERSION__,
       externalMode: true,
@@ -43,7 +43,7 @@ export function UpdateControl({ settingsOpen }: { settingsOpen: boolean }) {
       revealInstaller: () => api.revealUpdateInstaller().then(value => { if (value) setUpdate(value); }),
       revealLabel: '显示安装包',
       sourceHint: '当前为源码运行：安装发行版不会覆盖此工作区，安装后请从应用菜单启动新版本。',
-      installHint: '安装将退出应用并断开 SSH / Telnet，请先保存工作。',
+      installHint: '安装将退出应用并断开 SSH、Telnet 和串口连接，请先保存工作。',
       autoCheck: {
         checked: true,
         label: '启动时及每 6 小时自动检查更新',

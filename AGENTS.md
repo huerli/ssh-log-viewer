@@ -1,4 +1,4 @@
-# SSH Log Viewer 项目约定
+# Log Viewer 项目约定
 
 本文件遵循工作区根目录 `../AGENTS.md` 统一工程规范，并保留本项目的提交与打包约定。
 
@@ -6,7 +6,8 @@
 
 - 纯 **Rust + Tauri v2** 桌面架构：后端位于 `src-tauri/`（基于 `russh` + `russh-sftp`、`rusqlite`、`flate2`/`tar`/`zip`、`tokio-tungstenite`、共享 `shared/toolbox-updater`），前端为 React + Vite + TypeScript（`src/`，通过 `src/tauriBridge.ts` 挂载 `window.viewer`）。
 - 零 Electron / Node 运行时依赖，单二进制启动，跨平台支持 Windows / Linux / macOS。
-- SSH 目标、跳板机、直连 Telnet 和 Web Telnet 的节点配置统一使用 `ui/src/NodeEditor.tsx`。侧栏连接下拉框只用于选择已保存的节点，用户通过各连接区的「设置」新增节点。新增和编辑共用草稿、校验反馈及保存、取消、删除操作。协议适配层负责专用字段和持久化。
+- SSH 目标、跳板机、直连 Telnet、Web Telnet 和物理串口的节点配置统一使用 `ui/src/NodeEditor.tsx`。侧栏连接下拉框只用于选择已保存的节点，用户通过各连接区的「设置」新增节点。新增和编辑共用草稿、校验反馈及保存、取消、删除操作。协议适配层负责专用字段和持久化。
+- 更名后仍沿用 `ssh-log-viewer` 的可执行文件名、发布标识、更新通道和 MSI 升级码。Tauri 用 Linux 的 `productName` 派生 DEB 包名及桌面文件名，因此仅在 Linux 平台配置中保留旧值，应用菜单名称由 `src-tauri/log-viewer.desktop.hbs` 指定。
 
 ## 2. 逐项记录与版本发布说明规范（强制）
 
