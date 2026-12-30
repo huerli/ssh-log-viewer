@@ -1,5 +1,16 @@
 # Log Viewer Android 验证记录
 
+## 2026-12-30 安卓独立通道首次上线 V0.1.1
+
+基于 `ssh-log-viewer` `9c37587` 将 Android 版本递增至 `0.1.1`（`versionCode=1001`，供手机端已装 `0.1.0` 直接应用内拉取升级），归档 `android/docs/releases/V0.1.1.md` 并重置 `UNRELEASED.md`。
+
+- **构建与核验**：执行 `node release-publisher/publish.mjs ssh-log-viewer --target android --build-only --clean`，从干净隔离目录构建并核验 `ssh-log-viewer/android/dist/ssh-log-viewer-0.1.1-android-test.apk`（`38,197,640` 字节，SHA-256 `8c057894ea9538febc2d47fc32e2b74d48f3ee3e18fe3f41364d995ddfdfc29b`），沿用同一签名证书（SHA-256 `40609441cdbc3d18d915e1835f623a6222d387ecc4c50edae80ae40d5c9501cc`），`aapt2`、`apksigner`（v2/v3）、`zipalign -c -P 16 4` 与 `raw/lv_web_nodes`（8 个内置 Web 节点）逐字节校验全部通过。
+- **公网发布与激活**：执行 `node release-publisher/publish.mjs ssh-log-viewer --target android --skip-build`，远端合并校验 SHA-256 通过并原子激活 `V0.1.1`。
+  - 更新清单：`https://64.81.112.231:9443/ssh-log-viewer/android/latest.json`（HTTP 200，`tag_name=V0.1.1`，3 个资源）
+  - APK 直链：`https://64.81.112.231:9443/ssh-log-viewer/android/releases/V0.1.1/ssh-log-viewer-0.1.1-android-universal.apk`（Range `bytes=0-15` 返回 HTTP 206 `bytes 0-15/38197640`）
+
+---
+
 ## 2026-12-30 V0.1.0 迭代验证（内置 Web 节点 / 终端缩放 / 实用命令栏 / 按钮动效）
 
 在首版 `0815948` 基础上新增 8 个内置预置 Web Telnet 节点（`node-presets.mjs` + `raw/lv_web_nodes`）、6 条内置运维命令、终端/日志双指捏合缩放与默认不折行横滑、移除 Telnet/Web Telnet 无效控制键（含 `Ctrl+C`）并新增本地输入历史 `↑/↓`，以及全站纯 CSS 按钮按压与涟漪动效。
