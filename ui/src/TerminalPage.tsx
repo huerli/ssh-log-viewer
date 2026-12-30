@@ -14,6 +14,21 @@ import { readDirectNodes, readWebNodes, telnetNodesChanged, type DirectNode, typ
 import { SerialNodeEditor } from './SerialNodeEditor';
 import { readSerialNodes, serialLineEndings, serialSummary, subscribeSerialNodes } from './serialNodes';
 
+const SERIAL_SHORTCUT_LINE_DELAY_MS = 350;
+
+function waitForSerialLine(signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    if (signal.aborted) { resolve(); return; }
+    const timer = window.setTimeout(finish, SERIAL_SHORTCUT_LINE_DELAY_MS);
+    function finish() {
+      window.clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
 function serialEcho() {
   // Serial consoles commonly echo input themselves and suppress it at password prompts.
   try { return localStorage.getItem('serial-local-echo') === 'true'; }
@@ -186,9 +201,18 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
   }, [isTelnet, directNodeId, webNodeId, webAddress, webUser]);
   const connectedRef = useRef(false);
   const connectionVersion = useRef(0);
+  const serialShortcut = useRef<AbortController | null>(null);
   const sshOpening = useRef(false);
   const pendingSshReconnect = useRef(false);
   const [connected, setConnected] = useState(false);
+  useEffect(() => {
+    if (!isSerial || !active || !connected) return;
+    // Even a short switch away and back must cancel the rest of a multi-line button.
+    return () => {
+      serialShortcut.current?.abort();
+      serialShortcut.current = null;
+    };
+  }, [isSerial, active, connected]);
   const [status, setStatus] = useState('未连接');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -437,6 +461,32 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
     }
   }
 
+  async function sendSerialShortcutLines(command: string) {
+    if (serialShortcut.current) return;
+    const lines = Array.from(command.matchAll(/([^\r\n]+)(\r\n?|\n|$)/g))
+      .filter(([, text]) => text.trim());
+    if (lines.length < 2) return sendCommandLines(command);
+
+    const version = connectionVersion.current;
+    const operation = new AbortController();
+    serialShortcut.current = operation;
+    const configuredEnd = serialEnding();
+    // CRLF consoles can submit once for CR and again for LF; mirror a physical Enter.
+    const lineEnd = configuredEnd === '\r\n' ? '\r' : configuredEnd;
+    try {
+      await showOutputRef.current();
+      for (const [index, [, text, separator]] of lines.entries()) {
+        if (index > 0) await waitForSerialLine(operation.signal);
+        if (operation.signal.aborted || connectionVersion.current !== version || !activeRef.current || !connectedRef.current) return;
+        const ending = lineEnd || (index < lines.length - 1 ? separator : '');
+        if (echoRef.current) terminal.current?.write(text + (ending ? '\r\n' : ''));
+        await write(text + ending);
+      }
+    } finally {
+      if (serialShortcut.current === operation) serialShortcut.current = null;
+    }
+  }
+
   async function sendShortcut(command: string) {
     if (!connectedRef.current) {
       if (isSerial) setStatus(disconnectedMessage);
@@ -446,7 +496,8 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
     const version = connectionVersion.current;
     terminal.current?.focus();
     try {
-      await sendCommandLines(command);
+      if (isSerial) await sendSerialShortcutLines(command);
+      else await sendCommandLines(command);
     } catch (error) {
       if (connectionVersion.current === version) setStatus(String(error));
     }
