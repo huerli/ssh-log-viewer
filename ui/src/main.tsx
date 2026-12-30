@@ -5,7 +5,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import type { SerialNode, TerminalProtocol, Bookmark, Doc, Entry, Profile, Row, SearchResult, ViewerEvent, LogFilter, Match, JumpProfile, LocalListing } from './types';
-import { themes, resolveTheme, type ThemeId } from './themes';
+import { resolveTheme, type ThemeId } from './themes';
 import './style.css';
 import { SessionContext, useSession, useViewer, slotId, telnetEndpoint, sshEndpoint, type LogSource, type SessionSeed } from './session-context';
 import { TerminalPage } from './TerminalPage';
@@ -14,6 +14,7 @@ import { JumpNodeEditor, SshTargetFields, emptyJump, emptySsh } from './SshNodeE
 import { SqliteViewer } from './SqliteViewer';
 import { CaptureViewer } from './CaptureViewer';
 import { UpdateControl } from './UpdateControl';
+import { AppSettings, terminalProtocols, shortcutName } from './AppSettings';
 import { reliableDbSlotSize } from '../shared/reliable-db.mjs';
 import { InlineReliableDbViewer, ReliableDbViewer } from './ReliableDbViewer';
 import { filenamePattern } from '../shared/glob.mjs';
@@ -543,9 +544,6 @@ function SearchRows({ results, onJump, rowHeight, searching, onCopy, onError, sc
   </div>;
 }
 
-const terminalProtocols = ['ssh', 'telnet', 'serial'] as const;
-const protocolName = { ssh: 'SSH', telnet: 'Telnet', serial: '物理串口' };
-
 function App({ seed, theme, setTheme, restoreTheme, serialEnabled, restoreSerial, toggleSerial, serialPending }: {
   serialEnabled: boolean;
   restoreSerial(enabled: boolean): void;
@@ -582,6 +580,22 @@ function App({ seed, theme, setTheme, restoreTheme, serialEnabled, restoreSerial
       if (version === modeVersion.current) { setTerminalMode(mode); setTelnetPage(true); }
     } catch (error) { fail(error); }
     finally { if (version === modeVersion.current) setModeSwitching(false); }
+  }
+  async function toggleProtocol(mode: TerminalProtocol, enabled: boolean) {
+    if (mode === 'serial') return toggleSerial(enabled);
+    await api.saveFeatureEnabled(mode, enabled);
+    setFeatureEnabled(current => ({ ...current, [mode]: enabled }));
+    if (!enabled && mode === 'telnet') {
+      syncTelnetFiles();
+      await api.telnetClose();
+    }
+    if (!enabled && mode === 'ssh' && connection && !linked) {
+      await api.disconnect();
+      setConnection('');
+      setDoc(null);
+      docRef.current = null;
+      setEntries([]);
+    }
   }
   const [font, setFont] = useState(defaultLogFont);
   const [fontDraft, setFontDraft] = useState(defaultLogFont);
@@ -648,7 +662,6 @@ function App({ seed, theme, setTheme, restoreTheme, serialEnabled, restoreSerial
   });
   const [directorySettings, setDirectorySettings] = useState(false);
   const [connectionTransferMessage, setConnectionTransferMessage] = useState('');
-  const connectionTransferInput = useRef<HTMLInputElement>(null);
   const [autoExpandPaths, setAutoExpandPaths] = useState<string[]>([]);
   const [downloadedPaths, setDownloadedPaths] = useState<string[]>([]);
   const [extractedPaths, setExtractedPaths] = useState<string[]>([]);
@@ -749,6 +762,7 @@ function App({ seed, theme, setTheme, restoreTheme, serialEnabled, restoreSerial
     finally { configExportLock.current = false; setConfigExporting(false); }
   }
   async function importConnectionConfig(file: File) {
+    setConnectionTransferMessage('');
     if (file.size > 5 * 1024 * 1024) throw new Error('导入文件不能超过 5MB');
     const transfer = parseConnectionTransfer(JSON.parse(await file.text()));
     const current = await api.settings();
@@ -1269,7 +1283,7 @@ function App({ seed, theme, setTheme, restoreTheme, serialEnabled, restoreSerial
   useEffect(() => {
     const handler = (e: KeyboardEvent) => { if (!session.active) return;
       if (captureMode || (e.target as HTMLElement)?.closest('.telnet-page') || directorySettings || fontSettings || reliableDbOpen || e.repeat) return;
-      const key = [e.ctrlKey ? 'Ctrl' : '', e.metaKey ? 'Meta' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '', e.key.length === 1 ? e.key.toUpperCase() : e.key].filter(Boolean).join('+');
+      const key = shortcutName(e);
       if (key === shortcuts.next || key === shortcuts.previous) {
         e.preventDefault(); void navigateResult(key === shortcuts.next ? 1 : -1);
       }
@@ -1485,7 +1499,15 @@ function App({ seed, theme, setTheme, restoreTheme, serialEnabled, restoreSerial
       hint={jumpPrompt.error || '请输入跳板机的登录密码，保存后再连接目标服务器。'}
       library={jumpLibrary} onUse={jump => associateJump(jumpPrompt.target, jump)} onClose={() => setJumpPrompt(null)} />}
     {fontSettings && <div className="settings-backdrop" onClick={() => !fontSaving && setFontSettings(false)}><form className="directory-settings font-settings" role="dialog" aria-label="日志字体设置" onClick={e => e.stopPropagation()} onSubmit={e => { e.preventDefault(); setFontSaving(true); void run(async () => { const saved = await api.saveLogFont(fontDraft); setFont(saved); setFontSettings(false); }).finally(() => setFontSaving(false)); }}><div className="panel-title">日志字体设置<button type="button" aria-label="关闭字体设置" disabled={fontSaving} onClick={() => setFontSettings(false)}>×</button></div><label>字体名称<input aria-label="日志字体" list="log-font-options" maxLength={100} required value={fontDraft.family} onChange={e => setFontDraft({ ...fontDraft, family: e.target.value })} /></label><datalist id="log-font-options">{['Cascadia Code', 'Consolas', 'DejaVu Sans Mono', 'JetBrains Mono', 'Fira Code', 'Noto Sans Mono CJK SC', 'Microsoft YaHei'].map(family => <option key={family} value={family} />)}</datalist><label>字号（px）<input aria-label="日志字号" type="number" min={10} max={32} step={1} required value={Number.isNaN(fontDraft.size) ? '' : fontDraft.size} onChange={e => setFontDraft({ ...fontDraft, size: e.target.valueAsNumber })} /></label><p className="hint">可选择或输入本机已安装的字体名称；未安装的字体会使用备用字体。应用后日志正文、搜索结果及 SSH、Telnet 和串口终端同步生效，重启后保留。</p><div className="font-preview" style={{ fontFamily: logFontFamily(fontDraft.family), fontSize: `${Number.isFinite(fontDraft.size) ? Math.max(10, Math.min(32, fontDraft.size)) : 12}px` }}>2026-10-13 12:34:56 INFO 日志字体预览<br />连接成功 · ERROR 0123456789 AaBb<br />罗马数字 Ⅰ Ⅱ Ⅲ Ⅳ Ⅴ Ⅵ Ⅶ Ⅷ Ⅸ Ⅹ Ⅺ Ⅻ<br />混排 name=XⅡ9 · XⅢ9 · DK(机3) · 小写 ⅰ ⅱ ⅲ ⅳ</div>{error && <p className="settings-error">{error}</p>}<div className="inline"><button type="button" disabled={fontSaving} onClick={() => setFontDraft({ ...defaultLogFont })}>恢复默认</button><button className="primary" disabled={fontSaving}>{fontSaving ? '保存中…' : '应用并保存'}</button><button type="button" disabled={fontSaving} onClick={() => setFontSettings(false)}>取消</button></div></form></div>}
-    {directorySettings && <div className="settings-backdrop" onClick={() => setDirectorySettings(false)}><section className="directory-settings app-settings" role="dialog" aria-label="设置" onClick={e => e.stopPropagation()}><div className="panel-title settings-heading"><div><strong>设置</strong><small>软件更新与日志模式设置</small></div><button aria-label="关闭目录设置" onClick={() => setDirectorySettings(false)}>×</button></div><div className="settings-groups"><section className="settings-section" aria-labelledby="settings-update-heading"><h2 id="settings-update-heading">软件更新</h2><div className="settings-grid settings-update-grid"><section className="settings-card"><h3>版本与升级</h3><p>检查并安装最新发行版</p><div id={slotId(session.id, "update-settings-slot")} /></section></div></section><section className="settings-section" aria-labelledby="settings-log-heading"><h2 id="settings-log-heading">日志模式设置</h2><div className="settings-grid">{terminalProtocols.map(mode => <section className="settings-card" key={mode}><div className="settings-card-heading"><div><h3>{protocolName[mode]}</h3><p>输出日志与常用命令配置</p></div><label className="feature-toggle"><input type="checkbox" aria-label={protocolName[mode]} disabled={mode === 'serial' && serialPending} checked={featureEnabled[mode]} onChange={e => { const enabled = e.target.checked; if (mode === 'serial') { void run(() => toggleSerial(enabled)); return; } setFeatureEnabled(current => ({ ...current, [mode]: enabled })); if (mode === 'telnet' && !enabled) { syncTelnetFiles(); void run(() => api.telnetClose()); } if (mode === 'ssh' && !enabled && connection && !linked) void run(async () => { await api.disconnect(); setConnection(''); setDoc(null); docRef.current = null; setEntries([]); }); void run(() => api.saveFeatureEnabled(mode, enabled)); }} /><span aria-hidden="true" /></label></div>{featureEnabled[mode] && <div id={slotId(session.id, mode + '-settings-slot')} className="inline terminal-settings-slot" />}</section>)}<section className="settings-card settings-appearance"><h3>外观</h3><p>选择适合当前环境的界面配色</p><label className="theme-picker"><span className="theme-dot" /><select aria-label="颜色主题" value={theme} onChange={e => { const selected = resolveTheme(e.target.value); setTheme(selected); void run(() => api.saveTheme(selected)); }}>{themes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></section><section className="settings-card settings-shortcuts"><h3>搜索结果快捷键</h3><p>快速切换全文搜索中的匹配结果</p>{(['previous', 'next'] as const).map(action => <label key={action}>{action === 'next' ? '下一个结果' : '上一个结果'}<input aria-label={action === 'next' ? '下一个结果快捷键' : '上一个结果快捷键'} readOnly value={shortcuts[action]} onKeyDown={e => { e.preventDefault(); e.stopPropagation(); if (['Shift', 'Control', 'Alt', 'Meta', 'Tab', 'Escape'].includes(e.key)) return; const key = [e.ctrlKey ? 'Ctrl' : '', e.metaKey ? 'Meta' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '', e.key.length === 1 ? e.key.toUpperCase() : e.key].filter(Boolean).join('+'); const updated = { ...shortcuts, [action]: key }; if (updated.next === updated.previous) { setError('上一个与下一个结果不能使用相同快捷键'); return; } setShortcuts(updated); localStorage.setItem('viewer-shortcuts', JSON.stringify(updated)); }} /></label>)}<small>点击输入框后按下快捷键，自动保存。</small></section><section className="settings-card settings-transfer"><div className="settings-card-heading"><div><h3>文件传输</h3><p>强制覆盖</p></div><label className="feature-toggle"><input type="checkbox" aria-label="强制覆盖" checked={overwriteUpload} disabled={uploading} onChange={e => setOverwriteUpload(e.target.checked)} /><span aria-hidden="true" /></label></div><p className="hint">SSH 上传时覆盖远程同名普通文件，默认关闭；关闭时跳过同名文件。</p></section><section className="settings-card settings-storage"><h3>文件存储</h3><p>管理下载文件、解压文件与自动记录的日志</p>{(['download', 'extract'] as const).map(kind => <label key={kind}>{kind === 'download' ? '下载目录' : '解压目录'}<div className="inline"><input aria-label={kind === 'download' ? '默认下载目录' : '默认解压目录'} readOnly value={directories[kind]} /><button onClick={() => void run(async () => setDirectories(await api.chooseDirectory(kind)))}>选择目录</button></div></label>)}<p className="hint">选择后自动保存。下载按IP/远端文件夹名称/下载时间（YYYY-MM-DD_HH）/原文件名保存，同名文件保留已有文件；远程解压按相同层级归档到压缩包名目录，重名添加编号，完成后自动打开日志。</p></section><section className="settings-card settings-connection-transfer"><h3>登录配置迁移</h3><p>导出或导入 SSH、Telnet 的主机和登录配置</p><div className="inline"><button type="button" disabled={configExporting} onClick={() => void run(exportConnectionConfig)}>{configExporting ? '导出中…' : '导出登录配置'}</button><button type="button" onClick={() => connectionTransferInput.current?.click()}>导入登录配置</button></div><small className="hint">导出文件不包含密码、私钥口令或 Web 令牌；导入后请在对应设置中重新填写。</small>{connectionTransferMessage && <p role="status">{connectionTransferMessage}</p>}<input ref={connectionTransferInput} type="file" accept=".json,application/json" aria-label="导入登录配置文件" hidden onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void run(() => importConnectionConfig(file)); }} /></section></div></section></div><footer className="settings-footer"><span>设置更改后自动保存</span><button className="primary" onClick={() => setDirectorySettings(false)}>完成</button></footer></section></div>}
+    {directorySettings && <AppSettings
+      initialProtocol={telnetPage ? terminalMode : undefined} enabled={featureEnabled}
+      serialPending={serialPending} onToggle={toggleProtocol} theme={theme} onTheme={setTheme}
+      shortcuts={shortcuts} onShortcuts={setShortcuts} directories={directories} onDirectories={setDirectories}
+      overwriteUpload={overwriteUpload} uploading={uploading} onOverwriteUpload={setOverwriteUpload}
+      exporting={configExporting} transferMessage={connectionTransferMessage}
+      onExport={exportConnectionConfig} onImport={importConnectionConfig}
+      onClose={() => setDirectorySettings(false)}
+    />}
     {contextMenu && <div className="text-context-menu" role="menu" aria-label="日志文本操作" style={{ left: Math.max(4, Math.min(contextMenu.x, window.innerWidth - 244)), top: Math.max(4, Math.min(contextMenu.y, window.innerHeight - 208)) }} onPointerDown={e => e.preventDefault()}>
       <div className="context-selection" title={contextMenu.text}>{contextMenu.text}</div>
       <button role="menuitem" onClick={() => highlightWord(contextMenu.text)}>高亮所有该字符串</button>

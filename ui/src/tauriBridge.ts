@@ -168,6 +168,7 @@ const METHODS = [
   'sshTerminalWrite',
   'sshTerminalResize',
   'sshTerminalClose',
+  'confirmLogOverwrite',
   'sshTerminalRecording',
   'sshTerminalSaveOutput',
   'importServerAsJump',

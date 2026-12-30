@@ -78,6 +78,7 @@ declare global {
       sshTerminalWrite(text: string): Promise<void>;
       sshTerminalResize(cols: number, rows: number): Promise<void>;
       sshTerminalClose(): Promise<void>;
+      confirmLogOverwrite(): Promise<boolean>;
       sshTerminalRecording(mode: string, append: boolean): Promise<string | null>;
       sshTerminalSaveOutput(): Promise<string | null>;
       serialPorts(): Promise<{ path: string; description: string }[]>;

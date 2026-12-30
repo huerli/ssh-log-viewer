@@ -1,6 +1,7 @@
 import type { TerminalProtocol } from './types';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { CommandSettingsLink, SettingsModal } from './SettingsControls';
 import { CommandSelect } from './CommandSelect';
 import { parseCommandGroups, commandVariables, renderCommand, randomCommandColor } from '../shared/telnet-commands.mjs';
 type Command = { id: string; name: string; text: string; color?: string };
@@ -42,7 +43,7 @@ export function TelnetCommands(props: CommandProps) {
   }, [ready, requested]);
   if (props.protocol === 'serial' && !requested) {
     return props.settingsSlot && createPortal(
-      <><button type="button" onClick={() => setOpenEditor(true)}>命令按钮 / 分组导入导出…</button>
+      <><CommandSettingsLink onOpen={() => setOpenEditor(true)} />
         {!ready && copyError && <small role="alert">{copyError}</small>}</>,
       props.settingsSlot,
     );
@@ -311,7 +312,7 @@ function CommandBar({ onSend, settingsSlot, protocol = 'telnet', visible = true,
       {!searchResults.length && <p className="empty-inline">没有匹配的命令，请尝试其他关键词。</p>}
     </section>}
     {visible && streamSlot?.(deviceGroups, device)}
-    {settingsSlot && createPortal(<button type="button" onClick={() => { reset(); setManage(true); }}>命令按钮 / 分组导入导出…</button>, settingsSlot)}
+    {settingsSlot && createPortal(<CommandSettingsLink onOpen={() => { reset(); setManage(true); }} />, settingsSlot)}
     {manageDevices && <div className="settings-backdrop" style={{ zIndex: 135 }}><section className="directory-settings command-device-dialog" role="dialog" aria-label="管理设备大组" onClick={e => e.stopPropagation()}>
       <header className="panel-title"><strong>管理设备大组</strong><button aria-label="关闭设备大组管理" onClick={() => setManageDevices(false)}>×</button></header>
       <p className="hint">按命令适用的设备分类，例如主控、显示屏、定位终端。旧分组保留在“未分类”，可通过“调整分组”移动到设备大组。</p>
@@ -347,13 +348,13 @@ function CommandBar({ onSend, settingsSlot, protocol = 'telnet', visible = true,
         <footer className="command-groups-footer"><p>用 ↑ ↓ 调整分组顺序，修改名称后点击“保存名称”。<br />点击“导出”可下载对应分组的按钮配置（JSON），也可以一键导出全部分组。<br />删除分组会同时删除其中的按钮。</p>{transferMessage && <p role="status">{transferMessage}</p>}<div className="command-groups-actions"><span>操作后自动保存</span><button type="button" disabled={exporting || !groups.length} onClick={() => exportGroups(groups)}>一键导出全部</button><button type="button" className="primary" onClick={() => setAdjustGroups(false)}>完成</button></div></footer>
       </section>
     </div>}
-    {manage && <div className="settings-backdrop" style={{ zIndex: 120 }}><section className="directory-settings command-config-dialog" role="dialog" aria-label="按钮栏配置" onClick={e => e.stopPropagation()}><div className="panel-title"><strong>按钮栏配置 · {device || '未分类'} · {group?.name || '新建按钮组'}</strong><button aria-label="关闭按钮栏配置" onClick={() => setManage(false)}>×</button></div><div className="command-config-list">{group?.commands.map(c => <div className="command-config-item" key={c.id}><div className="inline"><strong className="command-color-preview" style={buttonStyle(c.color)}>{commandVariables(c.text).length > 0 && <span className="variable-command-badge"><b>{'{ }'}</b>参数</span>}{c.name}</strong><code style={{ flex: 1 }}>{c.text}</code><button onClick={() => { beginEdit(c); }}>编辑</button><button onClick={() => { save(groups.map(g => g.id === group.id ? { ...g, commands: g.commands.filter(item => item.id !== c.id) } : g)); reset(); }}>删除</button></div></div>)}</div>
+    {manage && <SettingsModal label="按钮栏配置" className="settings-backdrop prefs-command-modal" onClose={() => setManage(false)}><section className="directory-settings command-config-dialog" onClick={e => e.stopPropagation()}><div className="panel-title"><strong>按钮栏配置 · {device || '未分类'} · {group?.name || '新建按钮组'}</strong><button aria-label="关闭按钮栏配置" onClick={() => setManage(false)}>×</button></div><div className="command-config-list">{group?.commands.map(c => <div className="command-config-item" key={c.id}><div className="inline"><strong className="command-color-preview" style={buttonStyle(c.color)}>{commandVariables(c.text).length > 0 && <span className="variable-command-badge"><b>{'{ }'}</b>参数</span>}{c.name}</strong><code style={{ flex: 1 }}>{c.text}</code><button onClick={() => { beginEdit(c); }}>编辑</button><button onClick={() => { save(groups.map(g => g.id === group.id ? { ...g, commands: g.commands.filter(item => item.id !== c.id) } : g)); reset(); }}>删除</button></div></div>)}</div>
       <form className="inline" onSubmit={e => { e.preventDefault(); if (!groupName.trim()) return; const id = crypto.randomUUID(); save([...groups, { id, name: groupName.trim(), ...(device ? { device } : {}), commands: [] }]); setActive(id); setGroupName(''); reset(); }}><input aria-label="分组名称" placeholder="分组名称" value={groupName} onChange={e => setGroupName(e.target.value)} /><button className="primary">新增分组</button>{group && <><button type="button" className="primary" disabled={!groupName.trim()} onClick={() => { save(groups.map(g => g.id === group.id ? { ...g, name: groupName.trim() } : g)); setGroupName(''); }}>重命名当前分组</button><button type="button" onClick={() => { save(groups.filter(g => g.id !== group.id)); setActive(''); reset(); }}>删除当前分组</button></>}</form>
       {group && <div className="command-inline-editor"><strong>{editing ? '编辑命令按钮' : '新增命令按钮'}</strong>{commandForm}<small>可变命令使用 {'{{变量名}}'}，例如 {'find / -name "{{map文件名}}"'}。点击按钮时填写变量。</small></div>}
       <div className="inline"><button type="button" onClick={() => importInput.current?.click()}>导入分组与命令…</button><button type="button" disabled={exporting || !group} onClick={() => group && exportGroups([group])}>导出当前分组</button><button type="button" disabled={exporting || !groups.length} onClick={() => exportGroups(groups)}>导出全部分组</button></div>
       <small>JSON 文件包含分组及命令按钮；导入时追加分组，不覆盖已有配置。</small>
       {transferMessage && <p role="status">{transferMessage}</p>}
-    </section></div>}
+    </section></SettingsModal>}
     <input ref={importInput} type="file" accept=".json,application/json" aria-label="导入命令配置文件" hidden onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void importGroups(file); }} />
     {pendingCommand && <div className="settings-backdrop" style={{ zIndex: 140 }}><form className="directory-settings variable-command-dialog" role="dialog" aria-label="填写命令变量" onClick={e => e.stopPropagation()} onSubmit={e => { e.preventDefault(); try { const command = renderCommand(pendingCommand.text, variableValues); const filenames = commandVariables(pendingCommand.text).filter(isMapFilename).map(label => variableValues[label]).filter(Boolean);
       if (filenames.length) { const next = [...new Set([...filenames, ...mapHistory])].slice(0, 20); localStorage.setItem(mapHistoryKey, JSON.stringify(next)); setMapHistory(next); }

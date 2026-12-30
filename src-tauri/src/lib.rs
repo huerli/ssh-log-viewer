@@ -4041,6 +4041,13 @@ async fn dispatch_method(
             session.ssh_terminal.close();
             Ok(Value::Null)
         }
+        "confirmLogOverwrite" => Ok(json!(confirm_dialog(
+            &app,
+            "覆盖当前日志",
+            "清空当前会话日志并覆盖写入？此操作无法撤销，其他日志文件不受影响。",
+            "清空并覆盖",
+        )
+        .await)),
         "sshTerminalRecording" => {
             let mode = arg_str(&args, 0);
             let append = arg_bool(&args, 1, true);

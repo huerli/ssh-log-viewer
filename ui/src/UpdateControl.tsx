@@ -1,6 +1,7 @@
 import { useSession, slotId } from './session-context';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { SettingsSwitch, SettingsIcon } from './SettingsControls';
 import type { ToolboxUpdaterDialogInstance, UpdateState } from './types';
 import '../../../shared/toolbox-updater/ui/toolbox-updater-dialog.css';
 import '../../../shared/toolbox-updater/ui/toolbox-updater-dialog.js';
@@ -25,6 +26,7 @@ export function UpdateControl({ settingsOpen }: { settingsOpen: boolean }) {
   const session = useSession();
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
   const [settingsSlot, setSettingsSlot] = useState<HTMLElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<ToolboxUpdaterDialogInstance | null>(null);
@@ -84,35 +86,40 @@ export function UpdateControl({ settingsOpen }: { settingsOpen: boolean }) {
     dialogRef.current.open();
   }
 
-  const autoCheck = (
-    <label className="update-auto-check">
-      <input
-        aria-label="自动检查更新"
-        type="checkbox"
-        checked={update?.autoCheck ?? true}
-        disabled={!update || saving}
-        onChange={event => {
-          const enabled = event.target.checked;
-          setSaving(true);
-          void api.saveUpdatePreferences(enabled)
-            .then(value => { if (value) setUpdate(value); })
-            .finally(() => setSaving(false));
-        }}
-      />
-      启动时及每 6 小时自动检查
-    </label>
-  );
+  async function saveAutoCheck(enabled: boolean) {
+    setSaving(true);
+    setError('');
+    try {
+      const next = await api.saveUpdatePreferences(enabled);
+      if (next) setUpdate(next);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally { setSaving(false); }
+  }
 
   return (
     <>
       <button type="button" ref={triggerRef} className="tbu-update-entry" hidden />
       {settingsSlot && createPortal(
         <>
-          <p className="update-card-status">
-            当前版本 v{update?.currentVersion || __APP_VERSION__} · {update ? summary(update) : '读取中…'}
-          </p>
-          {autoCheck}
-          <button onClick={show}>检查更新…</button>
+          <section className="prefs-section prefs-row">
+            <div>
+              <h3>Log Viewer</h3>
+              <p className="prefs-sub" role="status">
+                当前版本 v{update?.currentVersion || __APP_VERSION__} · {update ? summary(update) : '读取中…'}
+              </p>
+            </div>
+            <button className="prefs-primary" onClick={show}><SettingsIcon name="update" />检查更新…</button>
+          </section>
+          <section className="prefs-section prefs-row">
+            <div>
+              <h3>自动检查更新</h3>
+              <p className="prefs-sub">启动时及每 6 小时自动检查一次。</p>
+              {error && <p className="prefs-problem" role="alert">{error}</p>}
+            </div>
+            <SettingsSwitch label="自动检查更新" checked={update?.autoCheck ?? true}
+              disabled={!update || saving} onChange={enabled => void saveAutoCheck(enabled)} />
+          </section>
         </>,
         settingsSlot,
       )}

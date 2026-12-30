@@ -11,6 +11,7 @@ import '@xterm/xterm/css/xterm.css';
 import React, { useEffect, useRef, useState } from 'react';
 import { TelnetNodeEditor, type EditorMode } from './TelnetNodeEditor';
 import { readDirectNodes, readWebNodes, telnetNodesChanged, type DirectNode, type WebNode } from './telnetNodes';
+import { TerminalLogSettings } from './TerminalLogSettings';
 import { SerialNodeEditor } from './SerialNodeEditor';
 import { readSerialNodes, serialLineEndings, serialSummary, subscribeSerialNodes } from './serialNodes';
 
@@ -92,13 +93,11 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
   sshDisconnectingRef.current = sshDisconnecting;
   const outputVisibleRef = useRef(outputVisible);
   outputVisibleRef.current = outputVisible;
-  const recording = isSsh ? api.sshTerminalRecording : isSerial ? api.serialRecording : api.telnetRecording;
-  const saveOutput = isSsh ? api.sshTerminalSaveOutput : isSerial ? api.serialSaveOutput : api.telnetSaveOutput;
   const write = isSsh ? api.sshTerminalWrite : isSerial ? api.serialWrite : api.telnetWrite;
   const disconnectedMessage = isSsh ? 'SSH 已断开，按回车或点击连接重连' : isSerial ? '串口未连接，请核对端口后点击连接' : '设备未连接，按回车或点击连接重连；Web 登录成功不代表设备终端已连接';
   const [displaySlot, setDisplaySlot] = useState<HTMLElement | null>(null);
   const [settingsSlot, setSettingsSlot] = useState<HTMLElement | null>(null);
-  useEffect(() => { setSettingsSlot(settingsOpen ? document.getElementById(slotId(session.id, protocol + '-settings-slot')) : null); }, [settingsOpen]);
+  useEffect(() => { setSettingsSlot(settingsOpen ? document.getElementById(slotId(session.id, protocol + '-settings-slot')) : null); }, [settingsOpen, session.id, protocol]);
   const [sshStatusSlot, setSshStatusSlot] = useState<HTMLElement | null>(null);
   useEffect(() => { if (isSsh) { setSshStatusSlot(document.getElementById(slotId(session.id, 'ssh-status-slot'))); } }, []);
   const [connectionSlot, setConnectionSlot] = useState<HTMLElement | null>(null);
@@ -232,20 +231,8 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
       setEcho(echoRef.current);
     }
   }, [isSerial, session.active, serialSeed]);
-  const [logMode, setLogMode] = useState('printable');
-  useEffect(() => {
-    if (!settingsOpen) return;
-    let cancelled = false;
-    void api.settings().then(s => {
-      const mode = isSsh ? s.sshLogMode : isSerial ? s.serialLogMode : s.telnetLogMode;
-      if (!cancelled) setLogMode(mode || 'printable');
-    }).catch(error => { if (!cancelled) setLogApplied(String(error)); });
-    return () => { cancelled = true; };
-  }, [settingsOpen, api, isSerial, isSsh]);
-  const [append, setAppend] = useState(true);
   const [logFile, setLogFile] = useState('');
-  const [logApplied, setLogApplied] = useState('');
-  const [logSettings, setLogSettings] = useState(false);
+  const [logError, setLogError] = useState('');
   const [searchText, setSearchText] = useState('');
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [regex, setRegex] = useState(false);
@@ -373,13 +360,11 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
         const position = term.buffer.active.viewportY;
         term.write(e.message || '', () => { if (searchingRef.current) term.scrollToLine(position); });
       }
-      if (e.type === eventPrefix + '-log-error') setLogApplied(e.message || e.error || '日志写入失败');
-      if (e.type === eventPrefix + '-log-file' && e.file) setLogFile(e.file);
+      if (e.type === eventPrefix + '-log-error') setLogError(e.message || e.error || '日志写入失败');
+      if (e.type === eventPrefix + '-log-file' && e.file) { setLogFile(e.file); setLogError(''); }
       if (e.type === eventPrefix + '-status') {
-        if (isSerial && e.message !== '已连接') {
-          if (connectedRef.current) connectionVersion.current++;
-          setLogFile('');
-        }
+        if (isSerial && e.message !== '已连接' && connectedRef.current) connectionVersion.current++;
+        // The backend retains the last output for Save As until a new session begins.
         connectedRef.current = e.message === '已连接';
         setConnected(connectedRef.current);
         setStatus(e.message || '');
@@ -390,6 +375,7 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
         if (connectedRef.current) {
           everConnected.current = true;
           setLogFile(e.file || '');
+          setLogError('');
           if (activeRef.current && outputVisibleRef.current) requestAnimationFrame(() => {
             if (terminal.current === term && activeRef.current && outputVisibleRef.current) { fit.fit(); term.focus(); }
           });
@@ -592,7 +578,7 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
       await showOutputRef.current();
       if (version !== connectionVersion.current) return;
       openedSerial.current = node;
-      setLogApplied('');
+      setLogError('');
       await api.serialConnect(node);
     } catch (error) {
       if (version === connectionVersion.current) setStatus(String(error));
@@ -639,6 +625,7 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
   const serialChanged = liveSerial && (!serialNode || liveSerial.id !== serialNode.id || liveSerial.port !== serialNode.port
     || serialSummary(liveSerial) !== serialSummary(serialNode));
   return <section className={active ? "telnet-page" : "inactive-terminal"} data-protocol={protocol} onKeyDownCapture={e => {
+    if ((e.target as HTMLElement).closest('dialog')) return;
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
       e.preventDefault(); e.stopPropagation();
       const selected = terminal.current?.getSelection();
@@ -709,13 +696,16 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
         setWebPassword(draft.password); setRememberPassword(draft.remember); setTelnetToken(draft.token); setWebMode(true);
       }}
     />}
-    {settingsSlot && createPortal(<><button onClick={() => setLogSettings(true)}>日志设置…</button><button onClick={async () => { try { const file = await saveOutput(); if (file) setLogApplied('已保存：' + file); } catch (error) { setLogApplied(String(error)); } }}>保存输出…</button>{logApplied && <small role="status">{logApplied}</small>}</>, settingsSlot)}
-    {logSettings && <div className="settings-backdrop" style={{ zIndex: 120 }} onClick={() => setLogSettings(false)}><section className="directory-settings" role="dialog" aria-label={label + " 日志设置"} onClick={e => e.stopPropagation()}><div className="panel-title">日志设置<button aria-label="关闭日志设置" onClick={() => setLogSettings(false)}>×</button></div><label>日志类型<select value={logMode} onChange={e => setLogMode(e.target.value)}><option value="none">不记录</option><option value="printable">记录可打印输出</option><option value="all">记录所有输出（含控制序列）</option></select></label><label>写入方式<select value={append ? 'append' : 'overwrite'} onChange={e => setAppend(e.target.value === 'append')}><option value="append">追加日志文件</option><option value="overwrite">覆盖日志文件</option></select></label><button className="primary" onClick={async () => { try { const file = await recording(logMode, append); setLogFile(file || ''); setLogApplied(logMode === 'none' ? '已停止记录' : file ? '已应用日志设置' : '已应用，收到可记录的输出后创建日志'); } catch (error) { setLogApplied(String(error)); } }}>应用</button>{logFile && <><span title={logFile}>记录中：{logFile}</span><button onClick={async () => { try { await recording('none', true); setLogMode('none'); setLogFile(''); setLogApplied('已停止记录'); } catch (error) { setLogApplied(String(error)); } }}>停止记录</button></>}{logApplied && <p role="status">{logApplied}</p>}<p className="hint">自动保存到下载目录 {protocol}/日期/{isSsh ? '连接名称与主机' : isSerial ? '节点名称与端口' : '车号、设备号或直连名称与地址'}/，收到可记录的输出后为当前会话创建日志，清屏不影响记录。覆盖仅清空当前会话日志。</p></section></div>}
+    {settingsSlot && createPortal(
+      <TerminalLogSettings protocol={protocol} connected={connected} file={logFile} logError={logError}
+        onApplied={file => { if (file) setLogFile(file); setLogError(''); }} />,
+      settingsSlot,
+    )}
     {isSsh && sshStatusSlot && createPortal(<span className={`connection-status telnet-connection-status${connected && sshConnection ? ' connected' : busy || sshConnecting ? ' connecting' : ''}`} role="status" aria-label="SSH 终端状态" title={sshConnection ? status : '未连接'}>{sshConnecting ? '连接中…' : sshConnection ? status : '未连接'}</span>, sshStatusSlot)}
     {displaySlot && createPortal(<div className="shared-telnet-content">{isSsh && sshConnection && !connected && !busy && <div className="inline ssh-terminal-toolbar"><button onClick={() => void openSshTerminal()}>重试终端</button></div>}<form className="inline telnet-search" onSubmit={e => { e.preventDefault(); find(); }}><input ref={searchInput} aria-label={"搜索 " + label + " 输出"} placeholder="搜索终端输出（Ctrl+F）" value={searchText} onChange={e => { setSearchText(e.target.value); searchingRef.current = false; setSearchMessage(''); searchAddon.current?.clearDecorations(); }} onKeyDown={e => { if (e.key === 'Escape') { searchingRef.current = false; searchAddon.current?.clearDecorations(); terminal.current?.focus(); } if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); find(true); } }} /><label title="区分大小写"><input aria-label="区分大小写" type="checkbox" checked={caseSensitive} onChange={e => setCaseSensitive(e.target.checked)} />Aa</label><label><input type="checkbox" checked={regex} onChange={e => setRegex(e.target.checked)} />正则</label><button type="button" disabled={!searchText} onClick={() => find(true)}>上一个</button><button disabled={!searchText}>下一个</button><span aria-live="polite">{searchMessage}</span></form>
     <div className="telnet-output" onClick={() => terminal.current?.focus()}><div ref={viewport} className="telnet-terminal-host" aria-label={label + " 交互终端"} /></div></div>, displaySlot)}
     <TelnetCommands visible={active} protocol={protocol} settingsSlot={settingsSlot} onSend={command => void sendShortcut(command)} streamSlot={(groups, device) => <CommandStream key={device} protocol={protocol} groups={groups} enabled={active && connected && !(isSsh && sshDisconnecting)} send={isSerial ? sendCommandLines : sendTerminalCommand} />} />
-    {active && logApplied && <small className="terminal-feedback" role="status">{logApplied}</small>}
+    {active && logError && <small className="terminal-feedback" role="status">{logError}</small>}
     {active && <form className="inline"  onSubmit={e => { e.preventDefault(); void send(input); setInput(''); }}><input type="text" aria-label={label + " 输入"} onKeyDown={e => { if (e.key === 'Enter' && (!connectedRef.current || (isSsh && sshDisconnecting)) && !input.trim()) { e.preventDefault(); if (!connectLock.current) reconnectRef.current(); } }} autoComplete="off" value={input} onChange={e => setInput(e.target.value)} placeholder={isSsh ? "输入 SSH 命令，按 Enter 发送" : isSerial ? "输入串口命令，按 Enter 发送" : "输入命令或登录信息，按 Enter 发送"} style={{ flex: 1 }} /><button disabled={!connected}>发送</button></form>}
   </section>;
 }
