@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { presetNodes } from './node-presets.mjs';
 import {
   bumpSemver,
   compareReleaseVersions,
@@ -16,6 +17,11 @@ import {
 
 const android = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(android);
+const nodeConfig = path.resolve(
+  process.env.LV_ANDROID_NODE_CONFIG ||
+    process.env.HIS_ANDROID_NODE_CONFIG ||
+    path.join(path.dirname(root), 'his-sim-tools', 'config.ini'),
+);
 const files = { source: 'src-tauri/tauri.conf.json', sync: ['src-tauri/Cargo.toml'] };
 const cmd = (exe, args, options = {}) =>
   execFileSync(exe, args, {
@@ -25,7 +31,7 @@ const cmd = (exe, args, options = {}) =>
     ...options,
   });
 
-function verifyApk(apk, version) {
+function verifyApk(apk, version, buildOnly) {
   const win = process.platform === 'win32';
   const tools = path.join(process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT, 'build-tools');
   const latest = fs
@@ -65,6 +71,19 @@ function verifyApk(apk, version) {
     throw Error('APK 签名核验失败');
   }
   cmd(bin('zipalign'), ['-c', '-P', '16', '4', apk]);
+  const nodes = presetNodes(nodeConfig);
+  if (!buildOnly && !nodes.length) throw Error('请在已配置常用 Web 节点的构建机发布');
+  const resources = cmd(bin('aapt2'), ['dump', 'resources', apk]);
+  const entry = resources.match(/raw\/lv_web_nodes[\r\n]+\s+\(\)\s+\(file\)\s+(\S+)/)?.[1];
+  if (!entry) throw Error('安装包缺少 raw/lv_web_nodes 预置节点资源');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lv-nodes-'));
+  try {
+    cmd(path.join(process.env.JAVA_HOME, 'bin', win ? 'jar.exe' : 'jar'), ['xf', apk, entry], { cwd: dir });
+    if (fs.readFileSync(path.join(dir, entry), 'utf8') !== JSON.stringify(nodes))
+      throw Error('安装包内的预置 Web 节点与发布名单不一致，请重新打包');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
 }
 
 function buildClean(output) {
@@ -95,7 +114,7 @@ function buildClean(output) {
     cmd(process.execPath, ['android/build.mjs'], {
       cwd: work,
       stdio: 'inherit',
-      env: { ...process.env, CARGO_TARGET_DIR: path.join(temp, 'target') },
+      env: { ...process.env, CARGO_TARGET_DIR: path.join(temp, 'target'), LV_ANDROID_NODE_CONFIG: nodeConfig },
     });
     fs.mkdirSync(path.dirname(output), { recursive: true });
     fs.copyFileSync(path.join(work, 'android/dist', path.basename(output)), output);
@@ -133,7 +152,7 @@ export async function publishAndroid(parent, config, opts) {
     if (opts.clean) buildClean(apk);
     else cmd(process.execPath, ['android/build.mjs'], { stdio: 'inherit' });
   }
-  verifyApk(apk, version);
+  verifyApk(apk, version, opts.buildOnly);
   console.log('Android ' + tag + ' 通用包已核验 ' + apk);
   if (opts.buildOnly) return;
   const notesFile = opts.notesFile

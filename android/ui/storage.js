@@ -6,7 +6,9 @@ const KEYS = {
   jumpProfiles: 'lv.mobile.jumpProfiles.v1',
   telnetNodes: 'lv.mobile.telnetNodes.v1',
   webNodes: 'lv.mobile.webNodes.v1',
-  cmdGroups: 'lv.mobile.cmdGroups.v1',
+  presetUsers: 'lv.mobile.presetUsers.v1',
+  cmdGroups: 'lv.mobile.cmdGroups.v2',
+  cmdGroupsLegacy: 'lv.mobile.cmdGroups.v1',
   favPaths: 'lv.mobile.favPaths.v1',
   bookmarks: 'lv.mobile.bookmarks.v1',
   prefs: 'lv.mobile.prefs.v1',
@@ -37,25 +39,49 @@ export function loadStore() {
   const defaultCmds = [
     {
       id: 'default',
-      name: '常用运维',
+      name: '内置常用',
       commands: [
-        { id: 'c1', name: '链路状态', text: 'net-link 7' },
-        { id: 'c2', name: '查看磁盘', text: 'df -h' },
-        { id: 'c3', name: '系统负载', text: 'uptime' },
-        { id: 'c4', name: '网络端口', text: 'ss -tulnp' },
-        { id: 'c5', name: '跟踪日志', text: 'tail -f {{日志路径}}' },
+        { id: 'bi_1', name: 'dev-get-info', text: 'dev-get-info' },
+        { id: 'bi_2', name: 'net-link 7', text: 'net-link 7' },
+        { id: 'bi_3', name: 'debug gps in on', text: 'debug gps in on' },
+        { id: 'bi_4', name: 'system config running', text: 'system config running' },
+        { id: 'bi_5', name: 'montest reboot', text: 'montest reboot' },
+        { id: 'bi_6', name: 'debug all off', text: 'debug all off' },
       ],
     },
   ];
+  let cmdGroups = readJson(KEYS.cmdGroups, null);
+  if (!Array.isArray(cmdGroups) || !cmdGroups.length) {
+    cmdGroups = defaultCmds;
+    const legacy = readJson(KEYS.cmdGroupsLegacy, []);
+    if (Array.isArray(legacy) && legacy.length) {
+      const oldDefaultIds = new Set(['c1', 'c2', 'c3', 'c4', 'c5']);
+      const extraGroups = [];
+      for (const g of legacy) {
+        if (!g || !Array.isArray(g.commands)) continue;
+        const custom = g.commands.filter((c) => c && !oldDefaultIds.has(c.id));
+        if (custom.length) {
+          if (g.id === 'default') cmdGroups[0].commands.push(...custom);
+          else extraGroups.push({ ...g, commands: custom });
+        }
+      }
+      if (extraGroups.length) cmdGroups.push(...extraGroups);
+    }
+    writeJson(KEYS.cmdGroups, cmdGroups);
+  }
   return {
     sshProfiles: readJson(KEYS.sshProfiles, []),
     jumpProfiles: readJson(KEYS.jumpProfiles, []),
     telnetNodes: readJson(KEYS.telnetNodes, []),
     webNodes: readJson(KEYS.webNodes, []),
-    cmdGroups: readJson(KEYS.cmdGroups, defaultCmds),
+    presetUsers: readJson(KEYS.presetUsers, {}),
+    cmdGroups,
     favPaths: readJson(KEYS.favPaths, ['/system/log', '/var/log']),
     bookmarks: readJson(KEYS.bookmarks, {}),
-    prefs: Object.assign({ dark: false, logFontSize: 12, logWrap: false }, readJson(KEYS.prefs, {})),
+    prefs: Object.assign(
+      { dark: false, logFontSize: 12, logWrap: false, termFontSize: 10.5, termWrap: false },
+      readJson(KEYS.prefs, {}),
+    ),
   };
 }
 

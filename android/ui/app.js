@@ -41,6 +41,7 @@ const parentPosix = (dir) => {
 };
 
 let toastTimer = 0;
+let zoomHudTimer = 0;
 function toast(msg) {
   toastEl.textContent = msg;
   toastEl.hidden = false;
@@ -49,6 +50,63 @@ function toast(msg) {
     toastEl.hidden = true;
     toastTimer = 0;
   }, 2400);
+}
+
+function showZoomHud(sizePx) {
+  const hud = $('#zoomHud');
+  if (!hud) return;
+  hud.textContent = `${Number(sizePx).toFixed(1)}px`;
+  hud.classList.add('show');
+  clearTimeout(zoomHudTimer);
+  zoomHudTimer = setTimeout(() => {
+    const cur = $('#zoomHud');
+    if (cur) cur.classList.remove('show');
+    zoomHudTimer = 0;
+  }, 900);
+}
+
+function attachPinchZoom(el, getSize, applySize, commitSize) {
+  if (!el) return;
+  let startDist = 0;
+  let startSize = 12;
+  let active = false;
+  const dist = (touches) => {
+    const dx = touches[0].clientX - touches[1].clientX;
+    const dy = touches[0].clientY - touches[1].clientY;
+    return Math.hypot(dx, dy);
+  };
+  el.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length === 2) {
+        active = true;
+        startDist = Math.max(10, dist(e.touches));
+        startSize = getSize();
+      }
+    },
+    { passive: true },
+  );
+  el.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!active || e.touches.length !== 2) return;
+      e.preventDefault();
+      const ratio = dist(e.touches) / startDist;
+      const next = Math.max(7, Math.min(22, Math.round(startSize * ratio * 2) / 2));
+      if (next !== getSize()) {
+        applySize(next);
+        showZoomHud(next);
+      }
+    },
+    { passive: false },
+  );
+  const finish = () => {
+    if (!active) return;
+    active = false;
+    commitSize();
+  };
+  el.addEventListener('touchend', finish, { passive: true });
+  el.addEventListener('touchcancel', finish, { passive: true });
 }
 
 async function invoke(cmd, args = {}) {
@@ -149,6 +207,36 @@ function ansiToHtml(raw) {
 }
 
 const store = loadStore();
+
+function loadPresetWebNodes() {
+  try {
+    const raw = android?.presetWebNodes?.();
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((n) => n && typeof n.name === 'string' && typeof n.url === 'string')
+      .map((n, i) => ({
+        id: `preset_web_${i}`,
+        name: n.name,
+        address: n.url,
+        username: '',
+        preset: true,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+const presetWebNodes = loadPresetWebNodes();
+
+function allWebNodes() {
+  const presets = presetWebNodes.map((p) => ({
+    ...p,
+    username: store.presetUsers[p.address] || '',
+  }));
+  return [...presets, ...store.webNodes];
+}
 
 const state = {
   tab: 'connect', // connect | files | terminal | settings
@@ -740,16 +828,22 @@ function openWebTelnetLoginSheet(node) {
   let devices = [];
   let loggedIn = false;
   let selectedDevice = '';
+  let currentUser = node.username || store.presetUsers[node.address] || '';
 
   function renderWebBody() {
     openSheet(
       `<span>Web Telnet · ${esc(node.name)}</span>`,
       `
-        <p class="sheetMsg">${esc(node.address)} · 账号 ${esc(node.username)}</p>
+        <p class="sheetMsg">${esc(node.address)}${!node.preset && currentUser ? ` · 账号 ${esc(currentUser)}` : ''}</p>
         ${
           !loggedIn
             ? `
-            <div class="formRow"><label>登录密码（仅本次会话有效）</label><input type="password" id="wtPwd" /></div>
+            ${
+              node.preset || !node.username
+                ? `<div class="formRow"><label>用户名（登录成功后自动记住）</label><input id="wtUser" value="${esc(currentUser)}" autocomplete="username" placeholder="请输入平台账号" /></div>`
+                : ''
+            }
+            <div class="formRow"><label>登录密码（仅本次会话有效）</label><input type="password" id="wtPwd" autocomplete="current-password" /></div>
             <div class="sheetActions">
               <button type="button" class="btnSecondary" id="wtCancel">取消</button>
               <button type="button" class="btnPrimary" id="wtLogin">登录平台</button>
@@ -790,6 +884,10 @@ function openWebTelnetLoginSheet(node) {
     const loginBtn = $('#wtLogin');
     if (loginBtn) {
       loginBtn.onclick = async () => {
+        const userVal = ($('#wtUser') ? $('#wtUser').value : currentUser).trim();
+        const pwdVal = $('#wtPwd').value || '';
+        if (!userVal) return toast('请输入用户名');
+        if (!pwdVal) return toast('请输入登录密码');
         try {
           const host = new URL(node.address.includes('://') ? node.address : `http://${node.address}`).hostname;
           if (!(await ensureHostAccess(host))) {
@@ -803,9 +901,14 @@ function openWebTelnetLoginSheet(node) {
           toast('正在登录 Web Telnet…');
           await invoke('web_telnet_login_cmd', {
             address: node.address,
-            username: node.username,
-            password: $('#wtPwd').value || '',
+            username: userVal,
+            password: pwdVal,
           });
+          currentUser = userVal;
+          if (node.preset) {
+            store.presetUsers[node.address] = userVal;
+            saveKey(store, 'presetUsers');
+          }
           loggedIn = true;
           toast('登录成功，请搜索目标设备');
           renderWebBody();
@@ -1115,6 +1218,55 @@ function sendTermCommand(session, rawText) {
   invoke('term_write', { id: session.id, text: rawText }).catch((err) => toast(err.message));
 }
 
+function recordTermHistory(session, cmd) {
+  const trimmed = String(cmd || '').trim();
+  if (!trimmed) return;
+  if (!Array.isArray(session.history)) session.history = [];
+  if (session.history[session.history.length - 1] !== trimmed) {
+    session.history.push(trimmed);
+    if (session.history.length > 50) session.history.shift();
+  }
+  session.histIdx = session.history.length;
+}
+
+function triggerTemplateCommand(session, tmpl) {
+  const vars = commandVariables(tmpl);
+  if (!vars.length) {
+    if (session) {
+      recordTermHistory(session, tmpl);
+      sendTermCommand(session, tmpl + (session.protocol === 'ssh' ? '\r' : '\r\n'));
+    }
+    return;
+  }
+  openSheet(
+    `<span>填写命令参数</span>`,
+    `
+      ${vars.map((v, i) => `<div class="formRow"><label>${esc(v)}</label><input data-var="${esc(v)}" id="v_${i}" /></div>`).join('')}
+      <div class="sheetActions">
+        <button type="button" class="btnSecondary" id="vrNo">取消</button>
+        <button type="button" class="btnPrimary" id="vrSend">发送命令</button>
+      </div>
+    `,
+  );
+  $('#vrNo').onclick = closeSheet;
+  $('#vrSend').onclick = () => {
+    const vals = {};
+    overlayEl.querySelectorAll('[data-var]').forEach((inp) => {
+      vals[inp.getAttribute('data-var')] = inp.value;
+    });
+    try {
+      const rendered = renderCommand(tmpl, vals);
+      closeSheet();
+      if (session) {
+        recordTermHistory(session, rendered);
+        sendTermCommand(session, rendered + (session.protocol === 'ssh' ? '\r' : '\r\n'));
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+}
+
 function openQuickCommandSheet(session) {
   const groups = store.cmdGroups;
   openSheet(
@@ -1173,36 +1325,8 @@ function openQuickCommandSheet(session) {
   overlayEl.querySelectorAll('[data-cmd-text]').forEach((btn) => {
     btn.onclick = () => {
       const tmpl = btn.getAttribute('data-cmd-text');
-      const vars = commandVariables(tmpl);
-      if (!vars.length) {
-        closeSheet();
-        if (session) sendTermCommand(session, tmpl + '\r');
-        return;
-      }
-      openSheet(
-        `<span>填写命令参数</span>`,
-        `
-          ${vars.map((v, i) => `<div class="formRow"><label>${esc(v)}</label><input data-var="${esc(v)}" id="v_${i}" /></div>`).join('')}
-          <div class="sheetActions">
-            <button type="button" class="btnSecondary" id="vrNo">取消</button>
-            <button type="button" class="btnPrimary" id="vrSend">发送命令</button>
-          </div>
-        `,
-      );
-      $('#vrNo').onclick = closeSheet;
-      $('#vrSend').onclick = () => {
-        const vals = {};
-        overlayEl.querySelectorAll('[data-var]').forEach((inp) => {
-          vals[inp.getAttribute('data-var')] = inp.value;
-        });
-        try {
-          const rendered = renderCommand(tmpl, vals);
-          closeSheet();
-          if (session) sendTermCommand(session, rendered + '\r');
-        } catch (err) {
-          toast(err.message);
-        }
-      };
+      closeSheet();
+      triggerTemplateCommand(session, tmpl);
     };
   });
 }
@@ -1294,7 +1418,7 @@ function renderConnect() {
       ? store.sshProfiles
       : state.proto === 'telnet'
         ? store.telnetNodes
-        : store.webNodes;
+        : allWebNodes();
 
   pageEl.innerHTML = `
     <div class="scrollPage">
@@ -1324,7 +1448,7 @@ function renderConnect() {
                     ? `${n.username}@${n.host}:${n.port}${n.jumpName ? ' · 经 ' + n.jumpName : ''}`
                     : state.proto === 'telnet'
                       ? `${n.host}:${n.port}${n.keepaliveInterval ? ` · 保活 ${n.keepaliveInterval}s` : ''}`
-                      : `${n.address} · ${n.username}`;
+                      : `${n.address}${n.username ? ' · ' + n.username : ''}`;
                 return `
                   <div class="nodeCard ${isConn ? 'connected' : ''}">
                     <div class="nodeIco ${icoCls}">${icoTxt}</div>
@@ -1333,11 +1457,12 @@ function renderConnect() {
                         <span>${esc(n.name)}</span>
                         ${isConn ? '<span class="tagChip ok">在线</span>' : ''}
                         ${n.jumpName ? '<span class="tagChip">跳板</span>' : ''}
+                        ${n.preset ? '<span class="tagChip ok">内置</span>' : ''}
                       </div>
                       <div class="nodeSub">${esc(sub)}</div>
                     </div>
                     <div class="nodeOps">
-                      <button type="button" class="pillBtn ghost" data-edit="${idx}">编辑</button>
+                      ${n.preset ? '' : `<button type="button" class="pillBtn ghost" data-edit="${idx}">编辑</button>`}
                       ${
                         isConn
                           ? `<button type="button" class="pillBtn danger" data-disc="1">断开</button>
@@ -1704,6 +1829,10 @@ function renderTerminal() {
     state.termSessions.find((s) => s.id === state.activeTermId) || state.termSessions[0] || null;
   if (active) state.activeTermId = active.id;
 
+  const flatCmds = store.cmdGroups.flatMap((g) => g.commands || []).slice(0, 12);
+  const termFont = Number(store.prefs.termFontSize || 10.5);
+  const termWrap = Boolean(store.prefs.termWrap);
+
   pageEl.innerHTML = `
     <div class="termWrap">
       <div class="termHeader">
@@ -1720,7 +1849,7 @@ function renderTerminal() {
             )
             .join('')}
         </div>
-        <button type="button" class="keyBtn ${state.termImmersive ? 'accent' : ''}" id="btnTermImm">${state.termImmersive ? '显示底栏' : '全屏'}</button>
+        <button type="button" class="keyBtn ${state.termImmersive ? 'accent' : ''}" id="btnTermImm">${state.termImmersive ? '底栏' : '全屏'}</button>
         ${
           active
             ? `<button type="button" class="keyBtn" id="btnTermSave">保存</button>
@@ -1732,30 +1861,34 @@ function renderTerminal() {
       ${
         active
           ? `
-        ${
-          active.protocol === 'web'
-            ? `<div class="termSubBar">
-                <span>每 40 秒发送 <code>net-link 7</code></span>
-                <button type="button" class="keyBtn ${active.periodic40 ? 'accent' : ''}" id="btnWeb40">${active.periodic40 ? '已开启' : '已关闭'}</button>
-              </div>`
-            : ''
-        }
-        <div class="termScreen" id="termScreen">${ansiToHtml(active.text)}</div>
+        <div class="termSubBar">
+          ${
+            active.protocol === 'web'
+              ? `<button type="button" class="keyBtn ${active.periodic40 ? 'accent' : ''}" id="btnWeb40">40s: net-link 7 (${active.periodic40 ? '开' : '关'})</button>`
+              : `<span class="muted">${active.protocol === 'ssh' ? 'SSH PTY' : '直连 Telnet'} · 双指可缩放</span>`
+          }
+          <div class="termZoomCtrls">
+            <button type="button" class="keyBtn" id="btnTermZmOut" aria-label="缩小字体">A-</button>
+            <button type="button" class="keyBtn" id="btnTermZmIn" aria-label="放大字体">A+</button>
+            <button type="button" class="keyBtn ${termWrap ? 'accent' : ''}" id="btnTermWrap">${termWrap ? '已折行' : '不折行'}</button>
+            <button type="button" class="keyBtn" id="btnTermClear">清屏</button>
+          </div>
+        </div>
+        <div class="termScreen ${termWrap ? 'wrap' : ''}" id="termScreen" style="font-size:${termFont}px">${ansiToHtml(active.text)}</div>
+        <div class="zoomHud" id="zoomHud">${termFont.toFixed(1)}px</div>
         <div class="termKeys">
-          <button type="button" class="keyBtn accent" id="btnQuickCmd">⚡ 快捷命令</button>
-          <button type="button" class="keyBtn" data-seq="\x03">Ctrl+C</button>
-          <button type="button" class="keyBtn" data-seq="\t">TAB</button>
-          <button type="button" class="keyBtn" data-seq="\x1b">ESC</button>
-          <button type="button" class="keyBtn" data-seq="\x1b[A">↑</button>
-          <button type="button" class="keyBtn" data-seq="\x1b[B">↓</button>
-          <button type="button" class="keyBtn" data-seq="\x1b[D">←</button>
-          <button type="button" class="keyBtn" data-seq="\x1b[C">→</button>
-          <button type="button" class="keyBtn" data-ins="/">/</button>
-          <button type="button" class="keyBtn" data-ins="|">|</button>
-          <button type="button" class="keyBtn" data-ins="-">-</button>
-          <button type="button" class="keyBtn" id="btnTermClear">清屏</button>
+          <button type="button" class="keyBtn accent" id="btnQuickCmd">⚡ 管理</button>
+          ${flatCmds
+            .map(
+              (c) =>
+                `<button type="button" class="keyBtn cmd" data-qcmd="${esc(c.text)}">${esc(c.name)}</button>`,
+            )
+            .join('')}
+          ${active.protocol === 'ssh' ? `<button type="button" class="keyBtn danger" data-seq="\x03">Ctrl+C</button>` : ''}
         </div>
         <form class="termInputRow" id="termForm">
+          <button type="button" class="keyBtn" id="btnHistUp" title="上一条已发命令">↑</button>
+          <button type="button" class="keyBtn" id="btnHistDn" title="下一条已发命令">↓</button>
           <input class="termInput" id="termInp" placeholder="输入命令并发送…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
           <button type="submit" class="termSend">发送</button>
         </form>
@@ -1776,7 +1909,18 @@ function renderTerminal() {
   `;
 
   const sc = $('#termScreen');
-  if (sc) sc.scrollTop = sc.scrollHeight;
+  if (sc) {
+    sc.scrollTop = sc.scrollHeight;
+    attachPinchZoom(
+      sc,
+      () => Number(store.prefs.termFontSize || 10.5),
+      (next) => {
+        store.prefs.termFontSize = next;
+        sc.style.fontSize = `${next}px`;
+      },
+      () => saveKey(store, 'prefs'),
+    );
+  }
 
   pageEl.querySelectorAll('[data-ts]').forEach((el) => {
     el.onclick = (e) => {
@@ -1800,6 +1944,20 @@ function renderTerminal() {
   if ($('#btnGoConnFromTerm')) $('#btnGoConnFromTerm').onclick = () => { state.tab = 'connect'; render(); };
 
   if (active) {
+    const adjustTermFont = (delta) => {
+      const next = Math.max(7, Math.min(22, Math.round((Number(store.prefs.termFontSize || 10.5) + delta) * 2) / 2));
+      store.prefs.termFontSize = next;
+      saveKey(store, 'prefs');
+      if (sc) sc.style.fontSize = `${next}px`;
+      showZoomHud(next);
+    };
+    $('#btnTermZmOut').onclick = () => adjustTermFont(-1);
+    $('#btnTermZmIn').onclick = () => adjustTermFont(1);
+    $('#btnTermWrap').onclick = () => {
+      store.prefs.termWrap = !store.prefs.termWrap;
+      saveKey(store, 'prefs');
+      render();
+    };
     $('#btnTermSave').onclick = async () => {
       try {
         const res = await invoke('term_save_output', { id: active.id });
@@ -1843,23 +2001,38 @@ function renderTerminal() {
       active.text = '';
       render();
     };
+    pageEl.querySelectorAll('[data-qcmd]').forEach((b) => {
+      b.onclick = () => triggerTemplateCommand(active, b.getAttribute('data-qcmd'));
+    });
     pageEl.querySelectorAll('[data-seq]').forEach((b) => {
       b.onclick = () => sendTermCommand(active, b.getAttribute('data-seq'));
     });
-    pageEl.querySelectorAll('[data-ins]').forEach((b) => {
-      b.onclick = () => {
-        const inp = $('#termInp');
-        if (inp) {
-          inp.value += b.getAttribute('data-ins');
-          inp.focus();
-        }
-      };
-    });
+    $('#btnHistUp').onclick = () => {
+      const h = active.history || [];
+      if (!h.length) return toast('暂无历史命令');
+      active.histIdx = Math.max(0, (active.histIdx ?? h.length) - 1);
+      const inp = $('#termInp');
+      if (inp) {
+        inp.value = h[active.histIdx] || '';
+        inp.focus();
+      }
+    };
+    $('#btnHistDn').onclick = () => {
+      const h = active.history || [];
+      if (!h.length) return;
+      active.histIdx = Math.min(h.length, (active.histIdx ?? h.length) + 1);
+      const inp = $('#termInp');
+      if (inp) {
+        inp.value = h[active.histIdx] || '';
+        inp.focus();
+      }
+    };
     $('#termForm').onsubmit = (e) => {
       e.preventDefault();
       const inp = $('#termInp');
       const v = inp.value;
       inp.value = '';
+      recordTermHistory(active, v);
       sendTermCommand(active, v + (active.protocol === 'ssh' ? '\r' : '\r\n'));
     };
   }
@@ -1920,7 +2093,7 @@ function renderViewer(doc) {
           ${doc.filterToken ? `<button type="button" class="chipToggle" id="vwClearFlt">清除</button>` : ''}
         </form>
       </div>
-      <div class="logLines ${store.prefs.logWrap ? 'wrap' : ''}" style="font-size:${store.prefs.logFontSize}px">
+      <div class="logLines ${store.prefs.logWrap ? 'wrap' : ''}" id="logLines" style="font-size:${store.prefs.logFontSize}px">
         ${
           doc.rows.length
             ? doc.rows
@@ -1937,6 +2110,7 @@ function renderViewer(doc) {
             : `<div style="padding:24px;text-align:center;" class="muted">无显示行</div>`
         }
       </div>
+      <div class="zoomHud" id="zoomHud">${Number(store.prefs.logFontSize).toFixed(1)}px</div>
       <div class="pagerBar">
         <button type="button" class="pillBtn ghost" id="pgPrev" ${pageStart <= 0 ? 'disabled' : ''}>上一页</button>
         <span class="muted">${total ? `${pageStart + 1}–${pageEnd} / ${total}` : '0 行'}</span>
@@ -1956,7 +2130,18 @@ function renderViewer(doc) {
       store.prefs.logFontSize = store.prefs.logFontSize >= 15 ? 10.5 : store.prefs.logFontSize + 1.5;
       saveKey(store, 'prefs');
       render();
+      showZoomHud(store.prefs.logFontSize);
     };
+    const logEl = $('#logLines');
+    attachPinchZoom(
+      logEl,
+      () => Number(store.prefs.logFontSize || 12),
+      (next) => {
+        store.prefs.logFontSize = next;
+        if (logEl) logEl.style.fontSize = `${next}px`;
+      },
+      () => saveKey(store, 'prefs'),
+    );
     if ($('#vwTail')) {
       $('#vwTail').onclick = async () => {
         try {
@@ -2340,6 +2525,7 @@ window.addEventListener('beforeunload', () => {
   }
   updater.close();
   clearTimeout(toastTimer);
+  clearTimeout(zoomHudTimer);
   delete window.lvBack;
   delete window.lvOrientationChange;
   delete window.lvHostAccess;

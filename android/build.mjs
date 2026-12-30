@@ -4,6 +4,7 @@ import { readFileSync, existsSync, writeFileSync, copyFileSync, readdirSync, mkd
 import { homedir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { presetNodes } from './node-presets.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const { version } = JSON.parse(readFileSync(join(root, 'src-tauri/tauri.conf.json'), 'utf8'));
@@ -23,6 +24,11 @@ const buildTools = join(
 const cli = resolve(root, '../node_modules/@tauri-apps/cli/tauri.js');
 const generated = join(root, 'src-tauri/gen/android');
 const main = join(generated, 'app/src/main');
+const nodes = presetNodes(
+  process.env.LV_ANDROID_NODE_CONFIG ||
+    process.env.HIS_ANDROID_NODE_CONFIG ||
+    resolve(root, '../../his-sim-tools/config.ini'),
+);
 const output = resolve(root, 'dist');
 const run = (command, args, env = process.env) => {
   const result = spawnSync(command, args, { cwd: root, env, stdio: 'inherit', windowsHide: true });
@@ -97,6 +103,10 @@ if (
 )
   throw Error('生成的 Android 清单没有包含应用内安装权限、回调或屏幕方向配置');
 writeFileSync(manifest, xml);
+
+mkdirSync(join(main, 'res/raw'), { recursive: true });
+writeFileSync(join(main, 'res/raw/lv_web_nodes.json'), JSON.stringify(nodes));
+console.log('预置 Web 节点数量', nodes.length);
 
 writeFileSync(
   join(main, 'res/values/strings.xml'),

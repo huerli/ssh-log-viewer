@@ -105,12 +105,45 @@ textarea {
 button {
   cursor: pointer;
   touch-action: manipulation;
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
   white-space: nowrap;
   flex-shrink: 0;
+  transition:
+    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.15s ease,
+    box-shadow 0.18s ease,
+    filter 0.14s ease;
+}
+button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 70%);
+  opacity: 0;
+  transform: scale(0.35);
+  transition:
+    transform 0.34s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.28s ease;
+  pointer-events: none;
+}
+button:active:not(:disabled) {
+  transform: scale(0.94);
+  filter: brightness(0.94);
+}
+button:active:not(:disabled)::after {
+  opacity: 1;
+  transform: scale(1.35);
+  transition:
+    transform 0.08s ease-out,
+    opacity 0.05s ease-out;
 }
 button:disabled {
   opacity: 0.45;
@@ -213,8 +246,9 @@ textarea {
   color: var(--ink);
   position: relative;
 }
-.iconBtn:active {
-  background: var(--field);
+.iconBtn:active:not(:disabled) {
+  background: var(--tag);
+  transform: scale(0.86);
 }
 .iconBtn.danger {
   color: var(--bad);
@@ -385,18 +419,22 @@ textarea {
   font-weight: 600;
   background: var(--brand);
   color: var(--on);
+  box-shadow: 0 2px 6px rgba(21, 94, 219, 0.22);
 }
 .pillBtn.soft {
   background: var(--tag);
   color: var(--brandText);
+  box-shadow: none;
 }
 .pillBtn.ghost {
   background: var(--field);
   color: var(--ink);
+  box-shadow: none;
 }
 .pillBtn.danger {
   background: var(--badBg);
   color: var(--bad);
+  box-shadow: none;
 }
 
 .actionRow {
@@ -673,23 +711,53 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 4px 10px;
-  background: rgba(56, 189, 248, 0.1);
+  gap: 6px;
+  padding: 4px 8px;
+  background: rgba(56, 189, 248, 0.09);
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   font-size: 11px;
   flex-shrink: 0;
 }
+.termZoomCtrls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
 .termScreen {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: auto;
   padding: 8px 10px;
-  font: 12px/1.5 var(--mono);
-  white-space: pre-wrap;
-  word-break: break-all;
+  font-family: var(--mono);
+  line-height: 1.48;
+  white-space: pre;
+  touch-action: pan-x pan-y;
   user-select: text;
   -webkit-user-select: text;
+}
+.termScreen.wrap {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.zoomHud {
+  position: absolute;
+  right: 12px;
+  top: 86px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #e2e8f0;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+  z-index: 25;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.zoomHud.show {
+  opacity: 1;
 }
 .termKeys {
   display: flex;
@@ -714,10 +782,20 @@ textarea {
   border-color: #3b82f6;
   color: #93c5fd;
 }
+.keyBtn.cmd {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.38);
+  color: #a7f3d0;
+}
 .keyBtn.danger {
   background: rgba(239, 68, 68, 0.2);
   border-color: rgba(248, 113, 113, 0.45);
   color: #fca5a5;
+}
+.keyBtn:active:not(:disabled) {
+  transform: scale(0.91);
+  background: rgba(59, 130, 246, 0.38);
+  border-color: #60a5fa;
 }
 .termInputRow {
   display: flex;
@@ -987,12 +1065,19 @@ mark.hl {
   justify-content: center;
   padding: 2px 10px;
   border-radius: 999px;
+  transition:
+    background-color 0.2s ease,
+    transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .navBtn.active {
   color: var(--brandText);
 }
 .navBtn.active .navIconWrap {
   background: var(--tag);
+  transform: scale(1.06);
+}
+.navBtn:active .navIconWrap {
+  transform: scale(0.9);
 }
 #nav.darkTerm .navBtn {
   color: #8ba0ba;
@@ -1055,6 +1140,7 @@ mark.hl {
   flex-direction: column;
   justify-content: flex-end;
   z-index: 30;
+  animation: fadeIn 0.16s ease-out;
 }
 .sheet {
   background: var(--paper);
@@ -1067,6 +1153,35 @@ mark.hl {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  animation: sheetUp 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes sheetUp {
+  from {
+    transform: translateY(34px);
+    opacity: 0.75;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+@keyframes toastPop {
+  from {
+    transform: translate(-50%, 10px) scale(0.95);
+    opacity: 0;
+  }
+  to {
+    transform: translate(-50%, 0) scale(1);
+    opacity: 1;
+  }
 }
 .sheetHandle {
   width: 38px;
@@ -1263,4 +1378,16 @@ mark.hl {
   z-index: 40;
   pointer-events: none;
   text-align: center;
+  animation: toastPop 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  button,
+  button::after,
+  .navIconWrap,
+  #overlay,
+  .sheet,
+  #toast {
+    animation: none !important;
+    transition: none !important;
+  }
 }

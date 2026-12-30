@@ -169,6 +169,10 @@ class MainActivity : TauriActivity() {
         webView.settings.allowContentAccess = false
         webView.addJavascriptInterface(object {
             @JavascriptInterface
+            fun presetWebNodes(): String =
+                resources.openRawResource(R.raw.lv_web_nodes).bufferedReader().use { it.readText() }
+
+            @JavascriptInterface
             fun setDarkMode(dark: Boolean) {
                 runOnUiThread { if (!isDestroyed) updateBars(dark) }
             }

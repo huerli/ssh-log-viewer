@@ -1,5 +1,24 @@
 # Log Viewer Android 验证记录
 
+## 2026-12-30 V0.1.0 迭代验证（内置 Web 节点 / 终端缩放 / 实用命令栏 / 按钮动效）
+
+在首版 `0815948` 基础上新增 8 个内置预置 Web Telnet 节点（`node-presets.mjs` + `raw/lv_web_nodes`）、6 条内置运维命令、终端/日志双指捏合缩放与默认不折行横滑、移除 Telnet/Web Telnet 无效控制键（含 `Ctrl+C`）并新增本地输入历史 `↑/↓`，以及全站纯 CSS 按钮按压与涟漪动效。
+
+### 干净构建与包校验
+
+- **命令**：`node release-publisher/publish.mjs ssh-log-viewer --target android --build-only --clean` 与 `--skip-build --dry-run`
+- **产物**：`ssh-log-viewer/android/dist/ssh-log-viewer-0.1.0-android-test.apk`
+  - 体积：`38,189,448` 字节
+  - SHA-256：`a84a0a0bba2d3cada091707bd673081bb1cc1e83207ba61e4834664bf2bce725`
+  - 签名证书 SHA-256：`40609441cdbc3d18d915e1835f623a6222d387ecc4c50edae80ae40d5c9501cc`（与首版一致，支持直接覆盖安装），v2/v3 签名与 `zipalign -c -P 16 4` 通过。
+  - 资源核验：`verifyApk` 从签名后 APK 解包校验 `raw/lv_web_nodes` 与 8 个内置节点名单逐字节一致，不含任何账号与密码。
+- **Chromium 触屏实测与资源泄漏检查**：
+  - 确认 8 个内置 Web 节点展示、登录自动记住用户名且 `passwordPersisted === false`。
+  - 确认 Web Telnet 终端快捷栏不含 `Ctrl+C / TAB / ESC`，平铺内置命令；默认不折行（`defaultNoWrap: true`）并支持 `A-/A+` 与双指缩放、本地输入历史 `↑/↓` 回溯、按钮按压动效生效。
+  - 36 轮连续终端缩放/折行/快捷命令抽屉循环后强制 GC 采样：`Nodes=195→195→195`，`JSEventListeners=30→30→30`，`JSHeapUsedSize=1035→1035→1035 KiB`，零泄漏。
+
+---
+
 ## 2026-12-30 首个通用版本 V0.1.0
 
 基于 `ssh-log-viewer` 主线 `581d45a1da6e` 与工作区 `8229a9942f6d` 参考 `his-sim-tools/android` 架构新增 `ssh-log-viewer/android/` 独立 Tauri v2 移动端工程，并接入工作区统一发布器 `--target android` 通道。本次仅本地构建、核验与演练，未上传公开版本。
