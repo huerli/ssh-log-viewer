@@ -1,0 +1,6 @@
+{
+  "identifier": "mobile",
+  "description": "Allow the packaged mobile UI to listen for backend session and progress events.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}
