@@ -208,6 +208,35 @@ function ansiToHtml(raw) {
 
 const store = loadStore();
 
+// Secure credential vault backed by Android KeyStore (AES-GCM); in-memory fallback in browser preview.
+const memSecrets = new Map();
+function saveSecret(key, val) {
+  if (!key) return false;
+  if (typeof android?.saveSecret === 'function') return Boolean(android.saveSecret(key, String(val || '')));
+  if (!val) memSecrets.delete(key);
+  else memSecrets.set(key, String(val));
+  return true;
+}
+function loadSecret(key) {
+  if (!key) return '';
+  if (typeof android?.loadSecret === 'function') return String(android.loadSecret(key) || '');
+  return memSecrets.get(key) || '';
+}
+function hasSecret(key) {
+  if (!key) return false;
+  if (typeof android?.hasSecret === 'function') return Boolean(android.hasSecret(key));
+  return memSecrets.has(key);
+}
+function deleteSecret(key) {
+  if (!key) return false;
+  if (typeof android?.deleteSecret === 'function') return Boolean(android.deleteSecret(key));
+  memSecrets.delete(key);
+  return true;
+}
+const sshSecretKey = (name) => `ssh:${name}`;
+const jumpSecretKey = (name) => `jump:${name}`;
+const webSecretKey = (addr, user) => `web:${addr}|${user}`;
+
 function loadPresetWebNodes() {
   try {
     const raw = android?.presetWebNodes?.();
@@ -246,6 +275,7 @@ const state = {
   busyText: '',
 
   sshConnected: null, // { name, host, port, home }
+  lastSshConfig: null, // session-only in-memory config for quick reconnect
   remotePath: '/system/log',
   remoteEntries: [],
   fileTab: 'remote', // remote | local
@@ -656,10 +686,83 @@ async function handleImportCommandGroups() {
 }
 
 // === SSH / Telnet / Web Connect Flows ===
+async function performSshConnect(profile, cfg, { jumpToFiles = true } = {}) {
+  const hostCheck = cfg.jump?.enabled ? cfg.jump.host : cfg.host;
+  const okLan = await ensureHostAccess(hostCheck);
+  if (!okLan) {
+    toast('未获得局域网访问权限');
+    return false;
+  }
+  toast(`正在连接 ${profile.name}…`);
+  try {
+    const res = await invoke('ssh_connect', { config: cfg });
+    state.sshConnected = res;
+    state.lastSshConfig = { profile, cfg };
+    state.remotePath = store.favPaths[0] || res.home || '/';
+    toast(`已连接 ${res.name}`);
+    if (jumpToFiles) {
+      state.tab = 'files';
+      state.fileTab = 'remote';
+      render();
+      await refreshRemoteDir(state.remotePath);
+    } else {
+      render();
+    }
+    return true;
+  } catch (err) {
+    toast(err.message);
+    return false;
+  }
+}
+
+async function connectSshProfile(profile, forcePrompt = false) {
+  const jump = profile.jumpName
+    ? store.jumpProfiles.find((j) => j.name === profile.jumpName)
+    : null;
+  const savedTarget = loadSecret(sshSecretKey(profile.name));
+  const savedJump = jump ? loadSecret(jumpSecretKey(jump.name)) : '';
+  const canAuto =
+    !forcePrompt &&
+    profile.auth !== 'key' &&
+    Boolean(savedTarget) &&
+    (!jump || (jump.auth !== 'key' && Boolean(savedJump)));
+
+  if (canAuto) {
+    const cfg = {
+      name: profile.name,
+      host: profile.host,
+      port: Number(profile.port || 22),
+      username: profile.username,
+      auth: 'password',
+      password: savedTarget,
+      keyPem: '',
+      passphrase: '',
+      jump: jump
+        ? {
+            enabled: true,
+            host: jump.host,
+            port: Number(jump.port || 22),
+            username: jump.username,
+            auth: 'password',
+            password: savedJump,
+            keyPem: '',
+            passphrase: '',
+          }
+        : null,
+    };
+    const ok = await performSshConnect(profile, cfg);
+    if (!ok) openSshConnectSheet(profile);
+    return;
+  }
+  openSshConnectSheet(profile);
+}
+
 function openSshConnectSheet(profile) {
   const jump = profile.jumpName
     ? store.jumpProfiles.find((j) => j.name === profile.jumpName)
     : null;
+  const hasSavedTarget = hasSecret(sshSecretKey(profile.name));
+  const hasSavedJump = jump ? hasSecret(jumpSecretKey(jump.name)) : false;
   openSheet(
     `<span>连接 SSH · ${esc(profile.name)}</span>`,
     `
@@ -668,18 +771,19 @@ function openSshConnectSheet(profile) {
       }</p>
       ${
         profile.auth === 'key'
-          ? `<div class="formRow"><label>目标主机私钥 PEM</label><textarea id="cnKey" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea></div>
+          ? `<div class="formRow"><label>目标主机私钥 PEM</label><textarea id="cnKey" placeholder="${hasSavedTarget ? '留空将使用已加密保存的私钥' : '-----BEGIN OPENSSH PRIVATE KEY-----'}"></textarea></div>
              <div class="formRow"><label>私钥口令（可选）</label><input type="password" id="cnPassphrase" /></div>`
-          : `<div class="formRow"><label>目标主机密码（仅本次会话有效）</label><input type="password" id="cnPwd" autocomplete="current-password" /></div>`
+          : `<div class="formRow"><label>目标主机密码</label><input type="password" id="cnPwd" autocomplete="current-password" placeholder="${hasSavedTarget ? '留空将使用已加密保存的密码' : '请输入密码'}" /></div>`
       }
       ${
         jump
           ? jump.auth === 'key'
-            ? `<div class="formRow"><label>跳板机私钥 PEM (${esc(jump.name)})</label><textarea id="cnJumpKey"></textarea></div>
+            ? `<div class="formRow"><label>跳板机私钥 PEM (${esc(jump.name)})</label><textarea id="cnJumpKey" placeholder="${hasSavedJump ? '留空将使用已保存私钥' : ''}"></textarea></div>
                <div class="formRow"><label>跳板机私钥口令（可选）</label><input type="password" id="cnJumpPass" /></div>`
-            : `<div class="formRow"><label>跳板机密码 (${esc(jump.name)})</label><input type="password" id="cnJumpPwd" /></div>`
+            : `<div class="formRow"><label>跳板机密码 (${esc(jump.name)})</label><input type="password" id="cnJumpPwd" placeholder="${hasSavedJump ? '留空将使用已保存密码' : '请输入跳板机密码'}" /></div>`
           : ''
       }
+      <label class="checkRow"><input type="checkbox" id="cnRemember" checked /> 加密记住凭据（本机 KeyStore，不导出）</label>
       <div class="sheetActions">
         <button type="button" class="btnSecondary" id="cnCancel">取消</button>
         <button type="button" class="btnPrimary" id="cnGo">连接</button>
@@ -688,20 +792,24 @@ function openSshConnectSheet(profile) {
   );
   $('#cnCancel').onclick = closeSheet;
   $('#cnGo').onclick = async () => {
-    const hostCheck = jump ? jump.host : profile.host;
-    const okLan = await ensureHostAccess(hostCheck);
-    if (!okLan) {
-      toast('未获得局域网访问权限');
-      return;
-    }
+    const remember = Boolean($('#cnRemember')?.checked);
+    const enteredTarget = profile.auth === 'key' ? $('#cnKey')?.value || '' : $('#cnPwd')?.value || '';
+    const targetSecret = enteredTarget || loadSecret(sshSecretKey(profile.name));
+    const enteredJump = jump
+      ? jump.auth === 'key'
+        ? $('#cnJumpKey')?.value || ''
+        : $('#cnJumpPwd')?.value || ''
+      : '';
+    const jumpSecret = jump ? enteredJump || loadSecret(jumpSecretKey(jump.name)) : '';
+
     const cfg = {
       name: profile.name,
       host: profile.host,
       port: Number(profile.port || 22),
       username: profile.username,
       auth: profile.auth || 'password',
-      password: $('#cnPwd')?.value || '',
-      keyPem: $('#cnKey')?.value || '',
+      password: profile.auth === 'key' ? '' : targetSecret,
+      keyPem: profile.auth === 'key' ? targetSecret : '',
       passphrase: $('#cnPassphrase')?.value || '',
       jump: jump
         ? {
@@ -710,25 +818,18 @@ function openSshConnectSheet(profile) {
             port: Number(jump.port || 22),
             username: jump.username,
             auth: jump.auth || 'password',
-            password: $('#cnJumpPwd')?.value || '',
-            keyPem: $('#cnJumpKey')?.value || '',
+            password: jump.auth === 'key' ? '' : jumpSecret,
+            keyPem: jump.auth === 'key' ? jumpSecret : '',
             passphrase: $('#cnJumpPass')?.value || '',
           }
         : null,
     };
     closeSheet();
-    toast(`正在连接 ${profile.name}…`);
-    try {
-      const res = await invoke('ssh_connect', { config: cfg });
-      state.sshConnected = res;
-      state.remotePath = store.favPaths[0] || res.home || '/';
-      toast(`已连接 ${res.name}`);
-      state.tab = 'files';
-      state.fileTab = 'remote';
+    const ok = await performSshConnect(profile, cfg);
+    if (ok && remember) {
+      if (enteredTarget) saveSecret(sshSecretKey(profile.name), enteredTarget);
+      if (jump && enteredJump) saveSecret(jumpSecretKey(jump.name), enteredJump);
       render();
-      await refreshRemoteDir(state.remotePath);
-    } catch (err) {
-      toast(err.message);
     }
   };
 }
@@ -738,7 +839,7 @@ function openDisconnectSshSheet() {
   openSheet(
     `<span>断开 SSH 连接</span>`,
     `
-      <p class="sheetMsg">当前已连接 <b>${esc(state.sshConnected.name)}</b>。断开后将停止远程实时跟踪并关闭 SSH 终端。</p>
+      <p class="sheetMsg">当前已连接 <b>${esc(state.sshConnected.name)}</b>。断开后将停止远程实时跟踪，已打开的 SSH 终端将标记为断开（可随时重连）。</p>
       <div class="sheetActions">
         <button type="button" class="btnSecondary" id="dcNo">保留连接</button>
         <button type="button" class="btnDanger" id="dcYes">确认断开</button>
@@ -751,7 +852,12 @@ function openDisconnectSshSheet() {
     await invoke('ssh_disconnect').catch(() => {});
     state.sshConnected = null;
     state.remoteEntries = [];
-    state.termSessions = state.termSessions.filter((t) => t.protocol !== 'ssh');
+    for (const t of state.termSessions) {
+      if (t.protocol === 'ssh') {
+        t.online = false;
+        t.text += '\r\n[SSH 连接已断开]\r\n';
+      }
+    }
     render();
     toast('已断开 SSH 连接');
   };
@@ -774,6 +880,10 @@ async function openSshTerminal() {
       title: res.title,
       online: true,
       text: `[SSH PTY 已连接 · ${state.sshConnected.name}]\r\n`,
+      reconnectMeta: {
+        sshName: state.sshConnected.name,
+        lastSshConfig: state.lastSshConfig,
+      },
     });
     state.activeTermId = res.id;
     state.tab = 'terminal';
@@ -805,6 +915,13 @@ async function connectTelnetNode(node) {
       text: `[Telnet ${node.host}:${node.port} 已连接]\r\n`,
       keepaliveInterval: node.keepaliveInterval || 0,
       keepaliveText: node.keepaliveText || '',
+      reconnectMeta: {
+        host: node.host,
+        port: Number(node.port || 23),
+        title: `Telnet·${node.name}`,
+        keepaliveInterval: node.keepaliveInterval || 0,
+        keepaliveText: node.keepaliveText || '',
+      },
     };
     state.termSessions.push(session);
     if (session.keepaliveInterval >= 5 && session.keepaliveText) {
@@ -829,8 +946,44 @@ function openWebTelnetLoginSheet(node) {
   let loggedIn = false;
   let selectedDevice = '';
   let currentUser = node.username || store.presetUsers[node.address] || '';
+  let currentPwd = currentUser ? loadSecret(webSecretKey(node.address, currentUser)) : '';
+
+  async function doWebLogin(userVal, pwdVal, remember, silent = false) {
+    try {
+      const host = new URL(node.address.includes('://') ? node.address : `http://${node.address}`).hostname;
+      if (!(await ensureHostAccess(host))) {
+        toast('未获得局域网访问权限');
+        return false;
+      }
+    } catch {
+      // validate in backend
+    }
+    try {
+      toast(silent ? `正在自动登录 ${node.name}…` : '正在登录 Web Telnet…');
+      await invoke('web_telnet_login_cmd', {
+        address: node.address,
+        username: userVal,
+        password: pwdVal,
+      });
+      currentUser = userVal;
+      currentPwd = pwdVal;
+      if (node.preset) {
+        store.presetUsers[node.address] = userVal;
+        saveKey(store, 'presetUsers');
+      }
+      if (remember) saveSecret(webSecretKey(node.address, userVal), pwdVal);
+      loggedIn = true;
+      toast('登录成功，请搜索目标设备');
+      renderWebBody();
+      return true;
+    } catch (err) {
+      toast(err.message);
+      return false;
+    }
+  }
 
   function renderWebBody() {
+    const savedPwdExists = Boolean(currentUser && hasSecret(webSecretKey(node.address, currentUser)));
     openSheet(
       `<span>Web Telnet · ${esc(node.name)}</span>`,
       `
@@ -843,13 +996,18 @@ function openWebTelnetLoginSheet(node) {
                 ? `<div class="formRow"><label>用户名（登录成功后自动记住）</label><input id="wtUser" value="${esc(currentUser)}" autocomplete="username" placeholder="请输入平台账号" /></div>`
                 : ''
             }
-            <div class="formRow"><label>登录密码（仅本次会话有效）</label><input type="password" id="wtPwd" autocomplete="current-password" /></div>
+            <div class="formRow"><label>登录密码</label><input type="password" id="wtPwd" autocomplete="current-password" placeholder="${savedPwdExists ? '留空将使用已加密保存的密码' : '请输入密码'}" /></div>
+            <label class="checkRow"><input type="checkbox" id="wtRemember" checked /> 加密记住密码（本机 KeyStore，下次自动登录）</label>
             <div class="sheetActions">
-              <button type="button" class="btnSecondary" id="wtCancel">取消</button>
+              ${savedPwdExists ? `<button type="button" class="btnSecondary" id="wtForget">清除密码</button>` : `<button type="button" class="btnSecondary" id="wtCancel">取消</button>`}
               <button type="button" class="btnPrimary" id="wtLogin">登录平台</button>
             </div>
           `
             : `
+            <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;">
+              <span class="muted">已登录：<b>${esc(currentUser)}</b></span>
+              <button type="button" class="miniLink" id="wtSwitchUser">切换账号 / 改密码</button>
+            </div>
             <div class="searchBar">
               <input id="wtKeyword" placeholder="输入设备编号或名称搜索…" />
               <button type="button" class="pillBtn soft" id="wtSearchBtn">搜索</button>
@@ -881,40 +1039,32 @@ function openWebTelnetLoginSheet(node) {
 
     const c = $('#wtCancel');
     if (c) c.onclick = closeSheet;
+    const fg = $('#wtForget');
+    if (fg) {
+      fg.onclick = () => {
+        if (currentUser) deleteSecret(webSecretKey(node.address, currentUser));
+        currentPwd = '';
+        toast('已清除本机保存的密码');
+        renderWebBody();
+      };
+    }
     const loginBtn = $('#wtLogin');
     if (loginBtn) {
       loginBtn.onclick = async () => {
         const userVal = ($('#wtUser') ? $('#wtUser').value : currentUser).trim();
-        const pwdVal = $('#wtPwd').value || '';
+        const enteredPwd = $('#wtPwd').value || '';
+        const pwdVal = enteredPwd || loadSecret(webSecretKey(node.address, userVal));
         if (!userVal) return toast('请输入用户名');
         if (!pwdVal) return toast('请输入登录密码');
-        try {
-          const host = new URL(node.address.includes('://') ? node.address : `http://${node.address}`).hostname;
-          if (!(await ensureHostAccess(host))) {
-            toast('未获得局域网访问权限');
-            return;
-          }
-        } catch {
-          // validate in backend
-        }
-        try {
-          toast('正在登录 Web Telnet…');
-          await invoke('web_telnet_login_cmd', {
-            address: node.address,
-            username: userVal,
-            password: pwdVal,
-          });
-          currentUser = userVal;
-          if (node.preset) {
-            store.presetUsers[node.address] = userVal;
-            saveKey(store, 'presetUsers');
-          }
-          loggedIn = true;
-          toast('登录成功，请搜索目标设备');
-          renderWebBody();
-        } catch (err) {
-          toast(err.message);
-        }
+        const remember = Boolean($('#wtRemember')?.checked);
+        await doWebLogin(userVal, pwdVal, remember, false);
+      };
+    }
+    const sw = $('#wtSwitchUser');
+    if (sw) {
+      sw.onclick = () => {
+        loggedIn = false;
+        renderWebBody();
       };
     }
     const sBtn = $('#wtSearchBtn');
@@ -952,6 +1102,13 @@ function openWebTelnetLoginSheet(node) {
             connectionId: '',
             periodic40: false,
             text: `[Web Telnet · ${devName} 已连接]\r\n`,
+            reconnectMeta: {
+              address: node.address,
+              device: dev,
+              devName,
+              username: currentUser,
+              password: currentPwd,
+            },
           });
           state.activeTermId = res.id;
           state.tab = 'terminal';
@@ -963,12 +1120,110 @@ function openWebTelnetLoginSheet(node) {
       };
     });
   }
-  renderWebBody();
+
+  if (currentUser && currentPwd) {
+    void doWebLogin(currentUser, currentPwd, true, true).then((ok) => {
+      if (!ok) renderWebBody();
+    });
+  } else {
+    renderWebBody();
+  }
+}
+
+async function reconnectTerminal(session) {
+  if (!session || session.reconnecting) return;
+  const meta = session.reconnectMeta;
+  if (!meta) return toast('当前会话不支持原地重连，请从连接页重新打开');
+  session.reconnecting = true;
+  render();
+  toast(`正在重连 ${session.title}…`);
+  try {
+    await invoke('term_close', { id: session.id }).catch(() => {});
+    if (session.protocol === 'web') {
+      let res;
+      try {
+        res = await invoke('term_open_web_telnet', {
+          address: meta.address,
+          device: meta.device,
+          title: session.title,
+        });
+      } catch (firstErr) {
+        const pwd = meta.password || (meta.username ? loadSecret(webSecretKey(meta.address, meta.username)) : '');
+        if (!meta.username || !pwd) throw firstErr;
+        await invoke('web_telnet_login_cmd', {
+          address: meta.address,
+          username: meta.username,
+          password: pwd,
+        });
+        res = await invoke('term_open_web_telnet', {
+          address: meta.address,
+          device: meta.device,
+          title: session.title,
+        });
+      }
+      const oldId = session.id;
+      session.id = res.id;
+      if (state.activeTermId === oldId) state.activeTermId = res.id;
+      session.online = true;
+      session.connectionId = '';
+      session.periodic40 = false;
+      session.text += `\r\n[已重新连接 · ${meta.devName || meta.device}]\r\n`;
+      toast(`已重连 ${session.title}`);
+    } else if (session.protocol === 'telnet') {
+      const okLan = await ensureHostAccess(meta.host);
+      if (!okLan) throw new Error('未获得局域网访问权限');
+      const res = await invoke('term_open_telnet', {
+        host: meta.host,
+        port: meta.port,
+        title: session.title,
+      });
+      const oldId = session.id;
+      session.id = res.id;
+      if (state.activeTermId === oldId) state.activeTermId = res.id;
+      session.online = true;
+      if (meta.keepaliveInterval >= 5 && meta.keepaliveText) {
+        await invoke('term_set_keepalive', {
+          id: res.id,
+          enabled: true,
+          intervalSecs: meta.keepaliveInterval,
+          payload: meta.keepaliveText,
+        }).catch(() => {});
+      }
+      session.text += `\r\n[已重新连接 · ${meta.host}:${meta.port}]\r\n`;
+      toast(`已重连 ${session.title}`);
+    } else if (session.protocol === 'ssh') {
+      if (!state.sshConnected) {
+        const last = meta.lastSshConfig || state.lastSshConfig;
+        if (!last) throw new Error('SSH 底层已断开，请先在连接页重新连接');
+        const ok = await performSshConnect(last.profile, last.cfg, { jumpToFiles: false });
+        if (!ok) throw new Error('SSH 底层重连失败');
+      }
+      const res = await invoke('term_open_ssh', {
+        title: session.title,
+        cols: state.landscape ? 100 : 60,
+        rows: state.landscape ? 22 : 28,
+      });
+      const oldId = session.id;
+      session.id = res.id;
+      if (state.activeTermId === oldId) state.activeTermId = res.id;
+      session.online = true;
+      session.text += `\r\n[SSH PTY 已重新连接]\r\n`;
+      toast(`已重连 ${session.title}`);
+    }
+  } catch (err) {
+    session.online = false;
+    session.text += `\r\n[重连失败：${err.message}]\r\n`;
+    toast(`重连失败：${err.message}`);
+  } finally {
+    session.reconnecting = false;
+    render();
+  }
 }
 
 // === Node Editors ===
 function openNodeEditor(proto, existing = null) {
   if (proto === 'jump') {
+    const saved = existing ? hasSecret(jumpSecretKey(existing.name)) : false;
     openSheet(
       `<span>${existing ? '编辑跳板机' : '新增跳板机'}</span>`,
       `
@@ -981,6 +1236,8 @@ function openNodeEditor(proto, existing = null) {
           <div class="formRow"><label>用户名</label><input id="edUser" value="${esc(existing?.username || 'root')}" /></div>
           <div class="formRow"><label>认证方式</label><select id="edAuth"><option value="password" ${existing?.auth !== 'key' ? 'selected' : ''}>密码</option><option value="key" ${existing?.auth === 'key' ? 'selected' : ''}>私钥</option></select></div>
         </div>
+        <div class="formRow"><label>密码（可选，加密保存于本机 KeyStore）</label><input type="password" id="edSecret" placeholder="${saved ? '已加密保存（留空保持不变）' : '输入密码以记住'}" /></div>
+        ${saved ? `<button type="button" class="miniLink" id="edClrSecret" style="align-self:flex-start;color:var(--bad);">清除已保存密码</button>` : ''}
         <div class="sheetActions">
           ${existing ? `<button type="button" class="btnDanger" id="edDel">删除</button>` : `<button type="button" class="btnSecondary" id="edCancel">取消</button>`}
           <button type="button" class="btnPrimary" id="edSave">保存</button>
@@ -988,8 +1245,16 @@ function openNodeEditor(proto, existing = null) {
       `,
     );
     if ($('#edCancel')) $('#edCancel').onclick = closeSheet;
+    if ($('#edClrSecret')) {
+      $('#edClrSecret').onclick = () => {
+        deleteSecret(jumpSecretKey(existing.name));
+        toast('已清除跳板机保存的密码');
+        openNodeEditor('jump', existing);
+      };
+    }
     if ($('#edDel')) {
       $('#edDel').onclick = () => {
+        deleteSecret(jumpSecretKey(existing.name));
         store.jumpProfiles = store.jumpProfiles.filter((j) => j.name !== existing.name);
         saveKey(store, 'jumpProfiles');
         closeSheet();
@@ -1007,6 +1272,13 @@ function openNodeEditor(proto, existing = null) {
         auth: $('#edAuth').value,
       };
       if (!item.name || !item.host || !item.username) return toast('请填写完整名称、主机和用户名');
+      const entered = $('#edSecret')?.value || '';
+      if (existing && existing.name !== item.name && hasSecret(jumpSecretKey(existing.name))) {
+        const prev = loadSecret(jumpSecretKey(existing.name));
+        deleteSecret(jumpSecretKey(existing.name));
+        if (!entered && prev) saveSecret(jumpSecretKey(item.name), prev);
+      }
+      if (entered) saveSecret(jumpSecretKey(item.name), entered);
       if (existing) {
         const i = store.jumpProfiles.findIndex((j) => j.name === existing.name);
         if (i >= 0) store.jumpProfiles[i] = item;
@@ -1022,6 +1294,7 @@ function openNodeEditor(proto, existing = null) {
   }
 
   if (proto === 'ssh') {
+    const saved = existing ? hasSecret(sshSecretKey(existing.name)) : false;
     openSheet(
       `<span>${existing ? '编辑 SSH 节点' : '新增 SSH 节点'}</span>`,
       `
@@ -1034,6 +1307,8 @@ function openNodeEditor(proto, existing = null) {
           <div class="formRow"><label>用户名</label><input id="edUser" value="${esc(existing?.username || 'root')}" /></div>
           <div class="formRow"><label>认证方式</label><select id="edAuth"><option value="password" ${existing?.auth !== 'key' ? 'selected' : ''}>密码</option><option value="key" ${existing?.auth === 'key' ? 'selected' : ''}>私钥 PEM</option></select></div>
         </div>
+        <div class="formRow"><label>密码（可选，通过 Android KeyStore 加密保存）</label><input type="password" id="edSecret" placeholder="${saved ? '已加密保存（留空保持不变）' : '输入密码后下次点击连接直接登录'}" /></div>
+        ${saved ? `<button type="button" class="miniLink" id="edClrSecret" style="align-self:flex-start;color:var(--bad);">清除已保存密码</button>` : ''}
         <div class="formRow"><label>跳板机（可选）</label>
           <select id="edJump">
             <option value="">直连（不使用跳板机）</option>
@@ -1047,8 +1322,16 @@ function openNodeEditor(proto, existing = null) {
       `,
     );
     if ($('#edCancel')) $('#edCancel').onclick = closeSheet;
+    if ($('#edClrSecret')) {
+      $('#edClrSecret').onclick = () => {
+        deleteSecret(sshSecretKey(existing.name));
+        toast('已清除本机保存的密码');
+        openNodeEditor('ssh', existing);
+      };
+    }
     if ($('#edDel')) {
       $('#edDel').onclick = () => {
+        deleteSecret(sshSecretKey(existing.name));
         store.sshProfiles = store.sshProfiles.filter((p) => p.name !== existing.name);
         saveKey(store, 'sshProfiles');
         closeSheet();
@@ -1066,6 +1349,13 @@ function openNodeEditor(proto, existing = null) {
         jumpName: $('#edJump').value,
       };
       if (!item.name || !item.host || !item.username) return toast('请填写完整名称、主机和用户名');
+      const entered = $('#edSecret')?.value || '';
+      if (existing && existing.name !== item.name && hasSecret(sshSecretKey(existing.name))) {
+        const prev = loadSecret(sshSecretKey(existing.name));
+        deleteSecret(sshSecretKey(existing.name));
+        if (!entered && prev) saveSecret(sshSecretKey(item.name), prev);
+      }
+      if (entered) saveSecret(sshSecretKey(item.name), entered);
       if (existing) {
         const i = store.sshProfiles.findIndex((p) => p.name === existing.name);
         if (i >= 0) store.sshProfiles[i] = item;
@@ -1075,7 +1365,7 @@ function openNodeEditor(proto, existing = null) {
       saveKey(store, 'sshProfiles');
       closeSheet();
       render();
-      toast('SSH 节点已保存');
+      toast(entered ? 'SSH 节点与加密密码已保存' : 'SSH 节点已保存');
     };
     return;
   }
@@ -1136,12 +1426,15 @@ function openNodeEditor(proto, existing = null) {
   }
 
   // web telnet
+  const savedWebPwd = existing ? hasSecret(webSecretKey(existing.address, existing.username)) : false;
   openSheet(
     `<span>${existing ? '编辑 Web Telnet 节点' : '新增 Web Telnet 节点'}</span>`,
     `
       <div class="formRow"><label>节点名称</label><input id="edName" value="${esc(existing?.name || '')}" /></div>
       <div class="formRow"><label>Web 服务地址</label><input id="edAddr" value="${esc(existing?.address || '')}" placeholder="http://192.168.20.7:9002" /></div>
       <div class="formRow"><label>用户名</label><input id="edUser" value="${esc(existing?.username || '')}" /></div>
+      <div class="formRow"><label>密码（可选，加密保存于本机 KeyStore）</label><input type="password" id="edSecret" placeholder="${savedWebPwd ? '已加密保存（留空保持不变）' : '输入密码后点击连接直接自动登录'}" /></div>
+      ${savedWebPwd ? `<button type="button" class="miniLink" id="edClrSecret" style="align-self:flex-start;color:var(--bad);">清除已保存密码</button>` : ''}
       <div class="sheetActions">
         ${existing ? `<button type="button" class="btnDanger" id="edDel">删除</button>` : `<button type="button" class="btnSecondary" id="edCancel">取消</button>`}
         <button type="button" class="btnPrimary" id="edSave">保存节点</button>
@@ -1149,8 +1442,16 @@ function openNodeEditor(proto, existing = null) {
     `,
   );
   if ($('#edCancel')) $('#edCancel').onclick = closeSheet;
+  if ($('#edClrSecret')) {
+    $('#edClrSecret').onclick = () => {
+      deleteSecret(webSecretKey(existing.address, existing.username));
+      toast('已清除本机保存的密码');
+      openNodeEditor('web', existing);
+    };
+  }
   if ($('#edDel')) {
     $('#edDel').onclick = () => {
+      deleteSecret(webSecretKey(existing.address, existing.username));
       store.webNodes = store.webNodes.filter((n) => n.id !== existing.id);
       saveKey(store, 'webNodes');
       closeSheet();
@@ -1162,6 +1463,17 @@ function openNodeEditor(proto, existing = null) {
     const address = $('#edAddr').value.trim();
     const username = $('#edUser').value.trim();
     if (!address || !username) return toast('请填写服务地址与用户名');
+    const entered = $('#edSecret')?.value || '';
+    if (existing) {
+      const oldKey = webSecretKey(existing.address, existing.username);
+      const newKey = webSecretKey(address, username);
+      if (oldKey !== newKey && hasSecret(oldKey)) {
+        const prev = loadSecret(oldKey);
+        deleteSecret(oldKey);
+        if (!entered && prev) saveSecret(newKey, prev);
+      }
+    }
+    if (entered) saveSecret(webSecretKey(address, username), entered);
     const item = {
       id: existing?.id || uid(),
       name: $('#edName').value.trim() || address,
@@ -1177,7 +1489,7 @@ function openNodeEditor(proto, existing = null) {
     saveKey(store, 'webNodes');
     closeSheet();
     render();
-    toast('Web Telnet 节点已保存');
+    toast(entered ? 'Web 节点与加密密码已保存' : 'Web Telnet 节点已保存');
   };
 }
 
@@ -1214,7 +1526,32 @@ function closeTermSession(id, confirmed = false) {
   render();
 }
 
-function sendTermCommand(session, rawText) {
+function isLocalEchoEnabled(protocol) {
+  const cfg = store.prefs.localEcho;
+  if (cfg && typeof cfg === 'object' && protocol in cfg) return Boolean(cfg[protocol]);
+  return protocol !== 'ssh';
+}
+
+function setLocalEchoEnabled(protocol, enabled) {
+  if (!store.prefs.localEcho || typeof store.prefs.localEcho !== 'object') {
+    store.prefs.localEcho = { ssh: false, telnet: true, web: true };
+  }
+  store.prefs.localEcho[protocol] = Boolean(enabled);
+  saveKey(store, 'prefs');
+}
+
+function sendTermCommand(session, rawText, echoText = '') {
+  if (echoText && isLocalEchoEnabled(session.protocol)) {
+    session.text += `\x1b[36m> ${echoText}\x1b[0m\r\n`;
+    if (session.text.length > 120000) session.text = session.text.slice(-100000);
+    if (!state.activeDocId && state.tab === 'terminal' && state.activeTermId === session.id) {
+      const sc = $('#termScreen');
+      if (sc) {
+        sc.innerHTML = ansiToHtml(session.text);
+        sc.scrollTop = sc.scrollHeight;
+      }
+    }
+  }
   invoke('term_write', { id: session.id, text: rawText }).catch((err) => toast(err.message));
 }
 
@@ -1233,8 +1570,12 @@ function triggerTemplateCommand(session, tmpl) {
   const vars = commandVariables(tmpl);
   if (!vars.length) {
     if (session) {
+      if (!session.online) {
+        void reconnectTerminal(session);
+        return;
+      }
       recordTermHistory(session, tmpl);
-      sendTermCommand(session, tmpl + (session.protocol === 'ssh' ? '\r' : '\r\n'));
+      sendTermCommand(session, tmpl + (session.protocol === 'ssh' ? '\r' : '\r\n'), tmpl);
     }
     return;
   }
@@ -1259,7 +1600,7 @@ function triggerTemplateCommand(session, tmpl) {
       closeSheet();
       if (session) {
         recordTermHistory(session, rendered);
-        sendTermCommand(session, rendered + (session.protocol === 'ssh' ? '\r' : '\r\n'));
+        sendTermCommand(session, rendered + (session.protocol === 'ssh' ? '\r' : '\r\n'), rendered);
       }
     } catch (err) {
       toast(err.message);
@@ -1365,8 +1706,13 @@ function renderHeader() {
     render();
   };
   $('#hdrConn').onclick = () => {
-    if (state.sshConnected) openDisconnectSshSheet();
-    else {
+    if (state.sshConnected) {
+      openDisconnectSshSheet();
+    } else if (state.lastSshConfig) {
+      void performSshConnect(state.lastSshConfig.profile, state.lastSshConfig.cfg, {
+        jumpToFiles: state.tab === 'files',
+      });
+    } else {
       state.tab = 'connect';
       state.proto = 'ssh';
       render();
@@ -1449,6 +1795,12 @@ function renderConnect() {
                     : state.proto === 'telnet'
                       ? `${n.host}:${n.port}${n.keepaliveInterval ? ` · 保活 ${n.keepaliveInterval}s` : ''}`
                       : `${n.address}${n.username ? ' · ' + n.username : ''}`;
+                const hasPwd =
+                  state.proto === 'ssh'
+                    ? hasSecret(sshSecretKey(n.name))
+                    : state.proto === 'web'
+                      ? Boolean(n.username && hasSecret(webSecretKey(n.address, n.username)))
+                      : false;
                 return `
                   <div class="nodeCard ${isConn ? 'connected' : ''}">
                     <div class="nodeIco ${icoCls}">${icoTxt}</div>
@@ -1458,6 +1810,7 @@ function renderConnect() {
                         ${isConn ? '<span class="tagChip ok">在线</span>' : ''}
                         ${n.jumpName ? '<span class="tagChip">跳板</span>' : ''}
                         ${n.preset ? '<span class="tagChip ok">内置</span>' : ''}
+                        ${hasPwd ? '<span class="tagChip">已存密码</span>' : ''}
                       </div>
                       <div class="nodeSub">${esc(sub)}</div>
                     </div>
@@ -1545,7 +1898,7 @@ function renderConnect() {
   pageEl.querySelectorAll('[data-go]').forEach((b) => {
     b.onclick = () => {
       const node = list[Number(b.getAttribute('data-go'))];
-      if (state.proto === 'ssh') openSshConnectSheet(node);
+      if (state.proto === 'ssh') void connectSshProfile(node);
       else if (state.proto === 'telnet') void connectTelnetNode(node);
       else openWebTelnetLoginSheet(node);
     };
@@ -1824,6 +2177,122 @@ function renderFiles() {
   });
 }
 
+function openTermMoreSheet(active) {
+  if (!active) return;
+  const termFont = Number(store.prefs.termFontSize || 10.5);
+  const termWrap = Boolean(store.prefs.termWrap);
+  const echoOn = isLocalEchoEnabled(active.protocol);
+  openSheet(
+    `<span>终端设置与操作 · ${esc(active.title)}</span>`,
+    `
+      ${
+        active.online
+          ? `<button type="button" class="menuItem danger" id="tmDisc"><span>断开当前连接（保留标签）</span><span>断开</span></button>`
+          : `<button type="button" class="menuItem primary" id="tmReconn"><span>↻ 重新连接当前会话</span><span>重连</span></button>`
+      }
+      ${
+        active.protocol === 'web'
+          ? `<button type="button" class="menuItem" id="tmWeb40"><span>每 40 秒发送 net-link 7</span><span class="tagChip ${active.periodic40 ? 'ok' : ''}">${active.periodic40 ? '已开启' : '已关闭'}</span></button>`
+          : ''
+      }
+      <button type="button" class="menuItem" id="tmEcho"><span>本地回显（发送时显示命令）</span><span class="tagChip ${echoOn ? 'ok' : ''}">${echoOn ? '已开启' : '已关闭'}</span></button>
+      <button type="button" class="menuItem" id="tmWrap"><span>终端自动折行</span><span class="tagChip ${termWrap ? 'ok' : ''}">${termWrap ? '已折行' : '不折行'}</span></button>
+      <button type="button" class="menuItem" id="tmClear"><span>清空当前终端屏幕</span><span class="muted">清屏</span></button>
+      <button type="button" class="menuItem" id="tmSave"><span>保存会话输出为本地日志</span><span class="muted">保存</span></button>
+      <button type="button" class="menuItem" id="tmImm"><span>沉浸全屏（隐藏底部导航）</span><span class="tagChip ${state.termImmersive ? 'ok' : ''}">${state.termImmersive ? '已开启' : '已关闭'}</span></button>
+      <div class="menuGrid3">
+        <button type="button" class="pillBtn ghost" id="tmZmOut">字体 A-</button>
+        <button type="button" class="pillBtn ghost" id="tmZmReset">${termFont.toFixed(1)}px</button>
+        <button type="button" class="pillBtn ghost" id="tmZmIn">字体 A+</button>
+      </div>
+    `,
+  );
+
+  const adjustFont = (val) => {
+    const next = Math.max(7, Math.min(22, Math.round(val * 2) / 2));
+    store.prefs.termFontSize = next;
+    saveKey(store, 'prefs');
+    const sc = $('#termScreen');
+    if (sc) sc.style.fontSize = `${next}px`;
+    const btn = $('#tmZmReset');
+    if (btn) btn.textContent = `${next.toFixed(1)}px`;
+    showZoomHud(next);
+  };
+  $('#tmZmOut').onclick = () => adjustFont(Number(store.prefs.termFontSize || 10.5) - 1);
+  $('#tmZmIn').onclick = () => adjustFont(Number(store.prefs.termFontSize || 10.5) + 1);
+  $('#tmZmReset').onclick = () => adjustFont(10.5);
+
+  if ($('#tmDisc')) {
+    $('#tmDisc').onclick = () => {
+      closeSheet();
+      invoke('term_close', { id: active.id }).catch(() => {});
+      active.online = false;
+      active.text += '\r\n[连接已手动断开]\r\n';
+      toast('已断开，可随时点击重连');
+      render();
+    };
+  }
+  if ($('#tmReconn')) {
+    $('#tmReconn').onclick = () => {
+      closeSheet();
+      void reconnectTerminal(active);
+    };
+  }
+  if ($('#tmWeb40')) {
+    $('#tmWeb40').onclick = async () => {
+      if (!active.online) return toast('会话已断开，请先重连');
+      if (!active.connectionId) return toast('等待 Web Telnet 就绪…');
+      try {
+        const next = !active.periodic40;
+        await invoke('term_set_web_periodic', {
+          id: active.id,
+          enabled: next,
+          connectionId: active.connectionId,
+        });
+        active.periodic40 = next;
+        toast(next ? '已开启每 40 秒发送 net-link 7' : '已关闭定时发送');
+        render();
+        openTermMoreSheet(active);
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+  }
+  $('#tmEcho').onclick = () => {
+    const next = !isLocalEchoEnabled(active.protocol);
+    setLocalEchoEnabled(active.protocol, next);
+    toast(next ? '已开启本地回显' : '已关闭本地回显');
+    openTermMoreSheet(active);
+  };
+  $('#tmWrap').onclick = () => {
+    store.prefs.termWrap = !store.prefs.termWrap;
+    saveKey(store, 'prefs');
+    render();
+    openTermMoreSheet(active);
+  };
+  $('#tmClear').onclick = () => {
+    active.text = '';
+    closeSheet();
+    render();
+    toast('已清屏');
+  };
+  $('#tmSave').onclick = async () => {
+    closeSheet();
+    try {
+      const res = await invoke('term_save_output', { id: active.id });
+      toast(`已保存会话日志：${res.name}`);
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  $('#tmImm').onclick = () => {
+    state.termImmersive = !state.termImmersive;
+    applyOrientation();
+    closeSheet();
+    render();
+  };
+}
+
 function renderTerminal() {
   const active =
     state.termSessions.find((s) => s.id === state.activeTermId) || state.termSessions[0] || null;
@@ -1841,7 +2310,7 @@ function renderTerminal() {
             .map(
               (s) => `
             <span class="termTab ${s.id === active?.id ? 'active' : ''}" data-ts="${esc(s.id)}">
-              <span class="dotLive" style="color:${s.online ? '#4ade80' : '#94a3b8'}"></span>
+              <span class="dotLive" style="color:${s.online ? '#4ade80' : '#f59e0b'}"></span>
               <span>${esc(s.title)}</span>
               <button type="button" class="tabX" data-close-term="${esc(s.id)}" aria-label="关闭会话">×</button>
             </span>
@@ -1849,11 +2318,9 @@ function renderTerminal() {
             )
             .join('')}
         </div>
-        <button type="button" class="keyBtn ${state.termImmersive ? 'accent' : ''}" id="btnTermImm">${state.termImmersive ? '底栏' : '全屏'}</button>
         ${
           active
-            ? `<button type="button" class="keyBtn" id="btnTermSave">保存</button>
-               <button type="button" class="keyBtn danger" id="btnTermDisc">${active.online ? '断开' : '关闭'}</button>`
+            ? `<button type="button" class="termMoreBtn" id="btnTermMore" aria-label="终端更多操作">⋯${active.periodic40 || state.termImmersive ? '<span class="moreDot"></span>' : ''}</button>`
             : ''
         }
       </div>
@@ -1861,21 +2328,16 @@ function renderTerminal() {
       ${
         active
           ? `
-        <div class="termSubBar">
-          ${
-            active.protocol === 'web'
-              ? `<button type="button" class="keyBtn ${active.periodic40 ? 'accent' : ''}" id="btnWeb40">40s: net-link 7 (${active.periodic40 ? '开' : '关'})</button>`
-              : `<span class="muted">${active.protocol === 'ssh' ? 'SSH PTY' : '直连 Telnet'} · 双指可缩放</span>`
-          }
-          <div class="termZoomCtrls">
-            <button type="button" class="keyBtn" id="btnTermZmOut" aria-label="缩小字体">A-</button>
-            <button type="button" class="keyBtn" id="btnTermZmIn" aria-label="放大字体">A+</button>
-            <button type="button" class="keyBtn ${termWrap ? 'accent' : ''}" id="btnTermWrap">${termWrap ? '已折行' : '不折行'}</button>
-            <button type="button" class="keyBtn" id="btnTermClear">清屏</button>
-          </div>
-        </div>
         <div class="termScreen ${termWrap ? 'wrap' : ''}" id="termScreen" style="font-size:${termFont}px">${ansiToHtml(active.text)}</div>
         <div class="zoomHud" id="zoomHud">${termFont.toFixed(1)}px</div>
+        ${
+          !active.online
+            ? `<div class="reconnBanner">
+                <span>${active.reconnecting ? '正在重新连接…' : '会话已断开'}</span>
+                <button type="button" class="keyBtn primary" id="btnBarReconn" ${active.reconnecting ? 'disabled' : ''}>↻ 立即重连</button>
+              </div>`
+            : ''
+        }
         <div class="termKeys">
           <button type="button" class="keyBtn accent" id="btnQuickCmd">⚡ 管理</button>
           ${flatCmds
@@ -1889,8 +2351,8 @@ function renderTerminal() {
         <form class="termInputRow" id="termForm">
           <button type="button" class="keyBtn" id="btnHistUp" title="上一条已发命令">↑</button>
           <button type="button" class="keyBtn" id="btnHistDn" title="下一条已发命令">↓</button>
-          <input class="termInput" id="termInp" placeholder="输入命令并发送…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
-          <button type="submit" class="termSend">发送</button>
+          <input class="termInput" id="termInp" placeholder="${active.online ? '输入命令并发送…' : '已断开，点击重连或直接回车重连…'}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+          <button type="submit" class="termSend" ${active.reconnecting ? 'disabled' : ''}>${active.online ? '发送' : '重连'}</button>
         </form>
       `
           : `
@@ -1935,72 +2397,13 @@ function renderTerminal() {
       closeTermSession(b.getAttribute('data-close-term'));
     };
   });
-  $('#btnTermImm').onclick = () => {
-    state.termImmersive = !state.termImmersive;
-    applyOrientation();
-    render();
-  };
   if ($('#btnNewSshTerm')) $('#btnNewSshTerm').onclick = openSshTerminal;
   if ($('#btnGoConnFromTerm')) $('#btnGoConnFromTerm').onclick = () => { state.tab = 'connect'; render(); };
 
   if (active) {
-    const adjustTermFont = (delta) => {
-      const next = Math.max(7, Math.min(22, Math.round((Number(store.prefs.termFontSize || 10.5) + delta) * 2) / 2));
-      store.prefs.termFontSize = next;
-      saveKey(store, 'prefs');
-      if (sc) sc.style.fontSize = `${next}px`;
-      showZoomHud(next);
-    };
-    $('#btnTermZmOut').onclick = () => adjustTermFont(-1);
-    $('#btnTermZmIn').onclick = () => adjustTermFont(1);
-    $('#btnTermWrap').onclick = () => {
-      store.prefs.termWrap = !store.prefs.termWrap;
-      saveKey(store, 'prefs');
-      render();
-    };
-    $('#btnTermSave').onclick = async () => {
-      try {
-        const res = await invoke('term_save_output', { id: active.id });
-        toast(`已保存会话日志：${res.name}`);
-      } catch (err) {
-        toast(err.message);
-      }
-    };
-    $('#btnTermDisc').onclick = () => {
-      if (active.online) {
-        invoke('term_close', { id: active.id }).catch(() => {});
-        active.online = false;
-        active.text += '\r\n[连接已手动断开]\r\n';
-        toast('已断开，可再次点击关闭移除标签');
-        render();
-      } else {
-        closeTermSession(active.id, true);
-      }
-    };
-    const w40 = $('#btnWeb40');
-    if (w40) {
-      w40.onclick = async () => {
-        if (!active.connectionId) return toast('等待 Web Telnet 就绪…');
-        try {
-          const next = !active.periodic40;
-          await invoke('term_set_web_periodic', {
-            id: active.id,
-            enabled: next,
-            connectionId: active.connectionId,
-          });
-          active.periodic40 = next;
-          render();
-          toast(next ? '已开启每 40 秒发送 net-link 7' : '已关闭定时发送');
-        } catch (err) {
-          toast(err.message);
-        }
-      };
-    }
+    $('#btnTermMore').onclick = () => openTermMoreSheet(active);
+    if ($('#btnBarReconn')) $('#btnBarReconn').onclick = () => void reconnectTerminal(active);
     $('#btnQuickCmd').onclick = () => openQuickCommandSheet(active);
-    $('#btnTermClear').onclick = () => {
-      active.text = '';
-      render();
-    };
     pageEl.querySelectorAll('[data-qcmd]').forEach((b) => {
       b.onclick = () => triggerTemplateCommand(active, b.getAttribute('data-qcmd'));
     });
@@ -2029,11 +2432,15 @@ function renderTerminal() {
     };
     $('#termForm').onsubmit = (e) => {
       e.preventDefault();
+      if (!active.online) {
+        void reconnectTerminal(active);
+        return;
+      }
       const inp = $('#termInp');
       const v = inp.value;
       inp.value = '';
       recordTermHistory(active, v);
-      sendTermCommand(active, v + (active.protocol === 'ssh' ? '\r' : '\r\n'));
+      sendTermCommand(active, v + (active.protocol === 'ssh' ? '\r' : '\r\n'), v);
     };
   }
 }

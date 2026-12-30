@@ -13,7 +13,7 @@
 - 物理串口支持后台轻量自动监测热插拔（仅读取设备元数据，不打开串口，重新枚举不影响现有连接）。侧栏下拉框区分「已保存节点（在线 / 未检测到）」与「已检测到的串口（未保存）」，选中未保存串口可直接临时连接或预填保存为节点；设置弹窗打开期间同步更新端口列表并保留拔出时的编辑草稿。
 - 物理串口与直连 Telnet 新增「空闲保活」功能：在对应节点设置弹窗中可配置空闲间隔（默认 60 秒，支持 5–3600 秒）与自定义发送内容（留空仅发回车），连接后默认关闭、登录后在侧栏手动勾选启用；任意手动输入自动重置计时，后台运行不受切标签影响，断开或关闭标签自动停止；物理串口侧栏同时移除「本地回显」复选框，直接依赖设备回显。
 - 新增 Android 端独立工程（`android/`，纯 Rust + Tauri v2 + 零构建移动端 Web UI），支持 SSH（含跳板机与主机指纹确认）、SFTP 浏览/归档解压、文本日志（分页/搜索/过滤/Follow Tail/书签）、PCAP/SQLite 查看、SSH/直连 Telnet/Web Telnet 多会话终端与桌面配置 JSON 导入导出、竖屏 44px / 横屏 32px 紧凑底栏与多标签关闭交互，以及独立 APK 更新通道（`publish.cmd ssh-log-viewer --target android`）。
-- Android 端内置 8 个预置 Web Telnet 节点（构建期注入纯地址、不含密码）与 6 条内置常用运维命令（`dev-get-info`、`net-link 7`、`debug gps in on`、`system config running`、`montest reboot`、`debug all off`），终端支持双指捏合缩放字号与默认不折行横滑看宽表格、本地命令历史 `↑/↓` 回溯（Telnet/Web Telnet 移除无效 `Ctrl+C`/`TAB`/`ESC` 控制键），全站按钮增加弹性按压与涟漪动效。
+- Android 端内置 8 个预置 Web Telnet 节点（构建期注入纯地址、不含密码）与 6 条内置常用运维命令（`dev-get-info`、`net-link 7`、`debug gps in on`、`system config running`、`montest reboot`、`debug all off`），终端支持单行极简标签顶栏与 `⋯` 菜单收纳、双指捏合缩放字号与默认不折行横滑看宽表格、本地命令历史 `↑/↓` 回溯、按协议独立的本地回显开关、SSH/Telnet/Web 原地一键重连、Android KeyStore 加密保存 SSH/跳板机/Web 密码及一键免密登录，以及全站按钮弹性按压与涟漪动效。
 
 ## 问题修复
 

@@ -13,6 +13,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.View
 import android.webkit.JavascriptInterface
@@ -28,6 +30,11 @@ import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,7 +42,50 @@ import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
     private val updates = UpdateInstaller(this)
+    private val credPrefs by lazy { getSharedPreferences("lv.creds.v1", Context.MODE_PRIVATE) }
     private var web: WebView? = null
+
+    private fun getOrCreateCredKey(): SecretKey {
+        val alias = "lv_cred_aes_v1"
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        kg.init(
+            KeyGenParameterSpec.Builder(
+                alias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return kg.generateKey()
+    }
+
+    private fun encryptSecret(plain: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateCredKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val out = ByteArray(1 + iv.size + ct.size)
+        out[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, out, 1, iv.size)
+        System.arraycopy(ct, 0, out, 1 + iv.size, ct.size)
+        return Base64.encodeToString(out, Base64.NO_WRAP)
+    }
+
+    private fun decryptSecret(encoded: String): String {
+        val raw = Base64.decode(encoded, Base64.NO_WRAP)
+        if (raw.size < 14) return ""
+        val ivLen = raw[0].toInt() and 0xff
+        if (ivLen < 12 || raw.size <= 1 + ivLen) return ""
+        val iv = raw.copyOfRange(1, 1 + ivLen)
+        val ct = raw.copyOfRange(1 + ivLen, raw.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateCredKey(), GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(ct), Charsets.UTF_8)
+    }
     private var immersive = false
     private var permissionResult: ((Boolean) -> Unit)? = null
     private var pendingPickRequest: Int = -1
@@ -217,6 +267,45 @@ class MainActivity : TauriActivity() {
                 } catch (_: Exception) {
                     false
                 }
+            }
+
+            @JavascriptInterface
+            fun saveSecret(key: String, value: String): Boolean {
+                if (key.isBlank() || key.length > 200 || value.length > 16384) return false
+                return try {
+                    if (value.isEmpty()) {
+                        credPrefs.edit().remove(key).apply()
+                    } else {
+                        credPrefs.edit().putString(key, encryptSecret(value)).apply()
+                    }
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+
+            @JavascriptInterface
+            fun loadSecret(key: String): String {
+                if (key.isBlank() || key.length > 200) return ""
+                return try {
+                    val enc = credPrefs.getString(key, null) ?: return ""
+                    decryptSecret(enc)
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+
+            @JavascriptInterface
+            fun hasSecret(key: String): Boolean {
+                if (key.isBlank() || key.length > 200) return false
+                return credPrefs.contains(key)
+            }
+
+            @JavascriptInterface
+            fun deleteSecret(key: String): Boolean {
+                if (key.isBlank() || key.length > 200) return false
+                credPrefs.edit().remove(key).apply()
+                return true
             }
 
             @JavascriptInterface

@@ -1,5 +1,15 @@
 # Log Viewer Android 验证记录
 
+## 2026-12-30 安卓独立通道上线 V0.1.2
+
+基于 `ssh-log-viewer` `61b6374` 精简终端顶部为单行标签栏 + `⋯` 更多抽屉、新增 SSH / Telnet / Web Telnet 原地重连与断线横幅、新增按协议独立的本地回显开关，并在 `MainActivity.kt` 中基于 Android KeyStore（`AES/GCM/NoPadding` 256 位密钥）新增 SSH / 跳板机 / Web 密码加密保存能力。版本号递增至 `0.1.2`（`versionCode=1002`），归档 `android/docs/releases/V0.1.2.md`。
+
+- **构建与核验**：`node release-publisher/publish.mjs ssh-log-viewer --target android --build-only --clean`，干净隔离产出 `ssh-log-viewer/android/dist/ssh-log-viewer-0.1.2-android-test.apk`（`38,197,640` 字节，SHA-256 `e8c1abe69604046be904f761959367eb2f9a7fd950089209ff456d195b35a734`），签名证书 SHA-256 `40609441cdbc3d18d915e1835f623a6222d387ecc4c50edae80ae40d5c9501cc`（支持直接覆盖升级），`aapt2`、`apksigner`（v2/v3）、`zipalign -c -P 16 4` 与 `raw/lv_web_nodes`（8 个内置节点）逐字节校验通过。
+- **端到端与资源泄漏验证**：Chromium 触屏实测验证 SSH/Web 密码加密保存与一键自动登录、`localStorage` 零明文泄露、终端单行顶栏无冗余按钮、本地回显开关生效、断开横幅与原地重连保留历史输出；36 轮连续 `⋯` 菜单/开关循环后强制 GC 采样稳定在 `Nodes=167`、`JSEventListeners=24`、`JSHeapUsedSize=1051 KiB`，无泄漏。
+- **公网发布与激活**：`node release-publisher/publish.mjs ssh-log-viewer --target android --skip-build`，远端合并校验 SHA-256 通过并原子激活 `V0.1.2`；公网校验 `https://64.81.112.231:9443/ssh-log-viewer/android/latest.json` 返回 `V0.1.2`（3 个资源）。
+
+---
+
 ## 2026-12-30 安卓独立通道首次上线 V0.1.1
 
 基于 `ssh-log-viewer` `9c37587` 将 Android 版本递增至 `0.1.1`（`versionCode=1001`，供手机端已装 `0.1.0` 直接应用内拉取升级），归档 `android/docs/releases/V0.1.1.md` 并重置 `UNRELEASED.md`。

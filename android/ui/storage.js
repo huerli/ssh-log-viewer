@@ -79,7 +79,14 @@ export function loadStore() {
     favPaths: readJson(KEYS.favPaths, ['/system/log', '/var/log']),
     bookmarks: readJson(KEYS.bookmarks, {}),
     prefs: Object.assign(
-      { dark: false, logFontSize: 12, logWrap: false, termFontSize: 10.5, termWrap: false },
+      {
+        dark: false,
+        logFontSize: 12,
+        logWrap: false,
+        termFontSize: 10.5,
+        termWrap: false,
+        localEcho: { ssh: false, telnet: true, web: true },
+      },
       readJson(KEYS.prefs, {}),
     ),
   };
