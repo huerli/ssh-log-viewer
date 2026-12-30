@@ -14,15 +14,19 @@
 .node-editor-heading { justify-content: space-between; border-bottom: 1px solid var(--border); }
 .node-editor-heading h2 { margin: 0; font-size: 16px; }
 .node-editor-heading button { padding: 2px 8px; font-size: 18px; }
-.node-editor-body { padding: 16px 18px; overflow-y: auto; min-height: 0; }
+.node-editor-body { padding: 14px 18px; overflow-y: auto; min-height: 0; }
 .node-editor fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
-.node-editor .node-editor-selector { padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--border); }
-.node-editor-selector, .node-editor-fields { display: grid; gap: 12px; }
+.node-editor .node-editor-selector { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
+.node-editor-selector, .node-editor-fields { display: grid; gap: 10px; }
 .node-editor label { display: grid; min-width: 0; gap: 4px; }
 .node-editor input:not([type="checkbox"]):not([type="radio"]), .node-editor select { min-width: 0; width: 100%; height: 34px; }
-.serial-parameters { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.serial-parameters { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
 /* Leave room for full CJK glyphs in the 34px WebKit select control. */
 .node-editor:has(.serial-parameters) select { padding-block: 2px; }
+.node-editor-keepalive { display: grid; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; min-width: 0; }
+.node-editor-keepalive > strong { font-size: 12px; font-weight: 600; color: var(--text); }
+.node-editor-keepalive-fields { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 10px 12px; }
+.node-editor-keepalive small { color: var(--muted); line-height: 1.45; }
 .node-editor label:has(> input[type="checkbox"]), .node-editor label:has(> input[type="radio"]) { display: inline-flex; align-items: center; gap: 6px; }
 .node-editor input:is([type="checkbox"], [type="radio"]) { margin: 0; accent-color: var(--accent); }
 .node-editor-picker, .node-editor-address { display: grid; align-items: end; gap: 8px; }

@@ -5,7 +5,39 @@ const changed = 'serial-nodes-changed';
 
 export const serialFlowLabels = { none: '无流控', hardware: 'RTS/CTS', software: 'XON/XOFF' };
 export const serialLineEndings = { CRLF: '\r\n', CR: '\r', LF: '\n', NONE: '' };
+export const DEFAULT_KEEPALIVE_INTERVAL = 60;
+export const MIN_KEEPALIVE_INTERVAL = 5;
+export const MAX_KEEPALIVE_INTERVAL = 3600;
 const tempPrefix = 'port:';
+
+export function isValidKeepaliveInterval(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value)
+    && value >= MIN_KEEPALIVE_INTERVAL && value <= MAX_KEEPALIVE_INTERVAL;
+}
+
+export function isValidKeepaliveText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 2048 && !/[\r\n]/.test(value);
+}
+
+export function normalizeKeepalive(node?: { keepaliveInterval?: number; keepaliveText?: string }) {
+  return {
+    interval: isValidKeepaliveInterval(node?.keepaliveInterval) ? node!.keepaliveInterval : DEFAULT_KEEPALIVE_INTERVAL,
+    text: isValidKeepaliveText(node?.keepaliveText) ? node!.keepaliveText : '',
+  };
+}
+
+export function serialKeepalivePayload(node: SerialNode): string {
+  const { text } = normalizeKeepalive(node);
+  const configured = serialLineEndings[node.end];
+  // CRLF consoles can treat CR+LF as two submissions; mirror a single physical Enter.
+  const end = configured === '\r\n' ? '\r' : configured;
+  return text ? text + end : (end || '\r');
+}
+
+export function keepaliveTooltip(interval: number, text: string) {
+  const content = text ? `“${text}”` : '回车';
+  return `空闲 ${interval} 秒无输入时自动发送${content}；手动输入会重置计时，断开后自动关闭`;
+}
 
 export function isTempSerialNode(node: SerialNode) {
   return node.id.startsWith(tempPrefix);
@@ -47,7 +79,9 @@ function valid(node: SerialNode) {
     && Number.isInteger(node.baud) && node.baud >= 1 && node.baud <= 4_000_000
     && [5, 6, 7, 8].includes(node.bits) && ['N', 'E', 'O'].includes(node.parity)
     && [1, 2].includes(node.stop) && Object.hasOwn(serialFlowLabels, node.flow)
-    && Object.hasOwn(serialLineEndings, node.end);
+    && Object.hasOwn(serialLineEndings, node.end)
+    && (node.keepaliveInterval === undefined || isValidKeepaliveInterval(node.keepaliveInterval))
+    && (node.keepaliveText === undefined || isValidKeepaliveText(node.keepaliveText));
 }
 
 function storedNodes(): SerialNode[] {

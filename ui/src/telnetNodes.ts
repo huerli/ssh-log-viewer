@@ -1,6 +1,13 @@
 import type { TerminalSeed } from './session-context';
 
-export type DirectDraft = { name: string; host: string; port: number; sshProfile?: string };
+export type DirectDraft = {
+  name: string;
+  host: string;
+  port: number;
+  sshProfile?: string;
+  keepaliveInterval?: number;
+  keepaliveText?: string;
+};
 export type DirectNode = DirectDraft & { id: string };
 export type WebNode = { id: string; name: string; address: string; username: string; rememberPassword?: boolean; sshByDevice?: Record<string, string> };
 export const telnetNodesChanged = 'telnet-nodes-changed';

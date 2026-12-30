@@ -168,13 +168,29 @@ fn open_port(
     Ok(Box::new(port))
 }
 
-struct Request {
+struct KeepaliveConfig {
+    interval: Duration,
+    payload: String,
+}
+
+enum SerialCommand {
+    Write {
+        text: String,
+        result: oneshot::Sender<Result<(), String>>,
+    },
+    SetKeepalive {
+        config: Option<KeepaliveConfig>,
+        result: oneshot::Sender<Result<(), String>>,
+    },
+}
+
+struct PendingWrite {
     text: String,
-    result: oneshot::Sender<Result<(), String>>,
+    result: Option<oneshot::Sender<Result<(), String>>>,
 }
 
 struct Worker {
-    tx: SyncSender<Request>,
+    tx: SyncSender<SerialCommand>,
     stop: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -289,13 +305,56 @@ impl SerialClient {
             let worker = active.as_ref().ok_or(DISCONNECTED)?;
             worker
                 .tx
-                .try_send(Request { text, result })
+                .try_send(SerialCommand::Write { text, result })
                 .map_err(|e| match e {
                     TrySendError::Full(_) => "串口发送队列已满，请稍后重试",
                     TrySendError::Disconnected(_) => DISCONNECTED,
                 })?;
         }
         done.await.map_err(|_| DISCONNECTED.to_string())?
+    }
+
+    pub async fn set_keepalive(
+        &self,
+        enabled: bool,
+        interval_secs: u64,
+        payload: String,
+    ) -> Result<(), String> {
+        let config = if enabled {
+            if !(5..=3600).contains(&interval_secs) {
+                return Err("空闲保活间隔需在 5 至 3600 秒之间".into());
+            }
+            if payload.is_empty() {
+                return Err("空闲保活发送内容无效".into());
+            }
+            if payload.len() > 4096 {
+                return Err("空闲保活发送内容不能超过 4096 字节".into());
+            }
+            Some(KeepaliveConfig {
+                interval: Duration::from_secs(interval_secs),
+                payload,
+            })
+        } else {
+            None
+        };
+        let (result, done) = oneshot::channel();
+        {
+            let active = self.worker.lock().unwrap();
+            let Some(worker) = active.as_ref() else {
+                return if enabled { Err(DISCONNECTED.into()) } else { Ok(()) };
+            };
+            worker
+                .tx
+                .try_send(SerialCommand::SetKeepalive { config, result })
+                .map_err(|e| match e {
+                    TrySendError::Full(_) => "串口发送队列已满，请稍后重试",
+                    TrySendError::Disconnected(_) => DISCONNECTED,
+                })?;
+        }
+        match done.await {
+            Ok(res) => res,
+            Err(_) => if enabled { Err(DISCONNECTED.into()) } else { Ok(()) },
+        }
     }
 }
 
@@ -309,7 +368,7 @@ fn retry(err: &io::Error) -> bool {
 // One owner per handle. Service both directions even when flow control stalls writes.
 fn pump(
     port: &mut dyn SerialPort,
-    rx: Receiver<Request>,
+    rx: Receiver<SerialCommand>,
     stop: &AtomicBool,
     emit: &Emit,
 ) -> io::Result<()> {
@@ -317,17 +376,48 @@ fn pump(
     let mut decoder = UTF_8.new_decoder_without_bom_handling();
     let mut text = String::new();
     let mut last_emit = Instant::now();
-    let mut pending = None;
+    let mut pending: Option<PendingWrite> = None;
     let mut offset = 0;
     let mut progress = Instant::now();
+    let mut keepalive: Option<KeepaliveConfig> = None;
+    let mut next_keepalive: Option<Instant> = None;
     let result = loop {
         if stop.load(Ordering::Acquire) {
             break Ok(());
         }
-        if pending.is_none() {
-            pending = rx.try_recv().ok();
-            offset = 0;
-            progress = Instant::now();
+        while pending.is_none() {
+            match rx.try_recv() {
+                Ok(SerialCommand::SetKeepalive { config, result }) => {
+                    next_keepalive = config.as_ref().map(|cfg| Instant::now() + cfg.interval);
+                    keepalive = config;
+                    let _ = result.send(Ok(()));
+                }
+                Ok(SerialCommand::Write { text, result }) => {
+                    if let Some(ref cfg) = keepalive {
+                        next_keepalive = Some(Instant::now() + cfg.interval);
+                    }
+                    pending = Some(PendingWrite {
+                        text,
+                        result: Some(result),
+                    });
+                    offset = 0;
+                    progress = Instant::now();
+                }
+                Err(_) => break,
+            }
+        }
+        if pending.is_none() && next_keepalive.is_some_and(|deadline| Instant::now() >= deadline) {
+            if let Some(ref cfg) = keepalive {
+                pending = Some(PendingWrite {
+                    text: cfg.payload.clone(),
+                    result: None,
+                });
+                offset = 0;
+                progress = Instant::now();
+                next_keepalive = Some(Instant::now() + cfg.interval);
+            } else {
+                next_keepalive = None;
+            }
         }
         if let Some(req) = pending.as_ref() {
             if offset < req.text.len() {
@@ -342,7 +432,13 @@ fn pump(
                 }
             }
             if offset == req.text.len() {
-                let _ = pending.take().unwrap().result.send(Ok(()));
+                let done = pending.take().unwrap();
+                if let Some(result) = done.result {
+                    if let Some(ref cfg) = keepalive {
+                        next_keepalive = Some(Instant::now() + cfg.interval);
+                    }
+                    let _ = result.send(Ok(()));
+                }
             } else if progress.elapsed() > Duration::from_secs(2) {
                 break Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -367,7 +463,9 @@ fn pump(
         }
     };
     if let (Some(req), Err(err)) = (pending, &result) {
-        let _ = req.result.send(Err(format!("串口发送失败：{err}")));
+        if let Some(tx) = req.result {
+            let _ = tx.send(Err(format!("串口发送失败：{err}")));
+        }
     }
     text.reserve(4);
     let _ = decoder.decode_to_string(&[], &mut text, true);

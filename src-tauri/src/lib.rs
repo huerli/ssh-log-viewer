@@ -4126,6 +4126,19 @@ async fn dispatch_method(
             session.serial.close().await;
             Ok(Value::Null)
         }
+        "serialSetKeepalive" => {
+            let enabled = args
+                .first()
+                .and_then(Value::as_bool)
+                .ok_or("空闲保活开关无效")?;
+            let interval_secs = arg_u64(&args, 1, 60);
+            let payload = arg_str(&args, 2);
+            session
+                .serial
+                .set_keepalive(enabled, interval_secs, payload)
+                .await?;
+            Ok(Value::Null)
+        }
 
         // --- Direct Telnet & Web Telnet ---
         "telnetConnect" => {
@@ -4177,6 +4190,23 @@ async fn dispatch_method(
                 &session.id,
                 json!({ "type": "telnet-status", "message": "已断开" }),
             );
+            Ok(Value::Null)
+        }
+        "telnetSetKeepalive" => {
+            let enabled = args
+                .first()
+                .and_then(Value::as_bool)
+                .ok_or("空闲保活开关无效")?;
+            if enabled && session.web_telnet_active.load(Ordering::SeqCst) {
+                return Err("Web Telnet 请使用界面定时发送选项".to_string());
+            }
+            let interval_secs = arg_u64(&args, 1, 60);
+            let payload = arg_str(&args, 2);
+            let display = arg_str(&args, 3);
+            session
+                .telnet
+                .set_keepalive(enabled, interval_secs, payload, display)
+                .await?;
             Ok(Value::Null)
         }
         "telnetRecording" | "serialRecording" => {

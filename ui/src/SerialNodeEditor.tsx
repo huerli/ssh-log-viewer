@@ -1,6 +1,16 @@
 import React, { useId, useMemo } from 'react';
 import { NodeEditor, NodeNameField } from './NodeEditor';
-import { readSerialNodes, serialFlowLabels, updateSerialNode } from './serialNodes';
+import {
+  DEFAULT_KEEPALIVE_INTERVAL,
+  MAX_KEEPALIVE_INTERVAL,
+  MIN_KEEPALIVE_INTERVAL,
+  isValidKeepaliveInterval,
+  isValidKeepaliveText,
+  normalizeKeepalive,
+  readSerialNodes,
+  serialFlowLabels,
+  updateSerialNode,
+} from './serialNodes';
 import { SerialPortPicker, type SerialPickerGroup } from './SerialPortPicker';
 import type { DetectedSerialPort } from './serialPorts';
 import { useViewer } from './session-context';
@@ -21,13 +31,30 @@ type Props = {
 };
 
 function createDraft(port = ''): SerialNode {
-  return { id: '', name: '', port, baud: 115200, bits: 8, parity: 'N', stop: 1, flow: 'none', end: 'CRLF' };
+  return {
+    id: '',
+    name: '',
+    port,
+    baud: 115200,
+    bits: 8,
+    parity: 'N',
+    stop: 1,
+    flow: 'none',
+    end: 'CRLF',
+    keepaliveInterval: DEFAULT_KEEPALIVE_INTERVAL,
+    keepaliveText: '',
+  };
+}
+
+function withKeepaliveDefaults(node: SerialNode): SerialNode {
+  const { interval, text } = normalizeKeepalive(node);
+  return { ...node, keepaliveInterval: interval, keepaliveText: text };
 }
 
 function load(id: string) {
   const node = readSerialNodes().find(item => item.id === id);
   if (!node) throw new Error('该串口节点已被删除，请重新选择。');
-  return node;
+  return withKeepaliveDefaults(node);
 }
 
 export function SerialNodeEditor({
@@ -51,13 +78,27 @@ export function SerialNodeEditor({
     title="物理串口设置"
     nodes={nodes.map(n => ({ id: n.id, label: n.name + ' · ' + n.port }))}
     initialId={selected?.id || ''}
-    initialDraft={selected || createDraft(initialPort)}
+    initialDraft={selected ? withKeepaliveDefaults(selected) : createDraft(initialPort)}
     createDraft={() => createDraft()}
     load={load}
     onClose={onClose}
     save={async (draft, id) => {
       if (!draft.port.trim()) throw new Error('请选择串口。');
-      const node = { ...draft, id: id || crypto.randomUUID(), name: draft.name.trim() };
+      const interval = draft.keepaliveInterval ?? DEFAULT_KEEPALIVE_INTERVAL;
+      const text = draft.keepaliveText ?? '';
+      if (!isValidKeepaliveInterval(interval)) {
+        throw new Error(`空闲保活间隔需为 ${MIN_KEEPALIVE_INTERVAL} 至 ${MAX_KEEPALIVE_INTERVAL} 的整数秒。`);
+      }
+      if (!isValidKeepaliveText(text)) {
+        throw new Error('空闲保活发送内容需为单行文本且不超过 2048 个字符。');
+      }
+      const node: SerialNode = {
+        ...draft,
+        id: id || crypto.randomUUID(),
+        name: draft.name.trim(),
+        keepaliveInterval: interval,
+        keepaliveText: text,
+      };
       await updateSerialNode(id, node);
       onSaved(node);
     }}
@@ -137,7 +178,31 @@ export function SerialNodeEditor({
             <option>CRLF</option><option>CR</option><option>LF</option><option value="NONE">无</option>
           </select></label>
         </div>
-        {connected && <small>修改的参数将在下次连接时生效。</small>}
+        <div className="node-editor-keepalive">
+          <strong>空闲保活</strong>
+          <div className="node-editor-keepalive-fields">
+            <label>空闲间隔（秒）<input
+              type="number"
+              aria-label="空闲保活间隔（秒）"
+              required
+              min={MIN_KEEPALIVE_INTERVAL}
+              max={MAX_KEEPALIVE_INTERVAL}
+              step={1}
+              value={draft.keepaliveInterval ?? ''}
+              onChange={e => change({ ...draft, keepaliveInterval: e.target.value === '' ? undefined : Number(e.target.value) })}
+            /></label>
+            <label>发送内容<input
+              type="text"
+              aria-label="空闲保活发送内容"
+              maxLength={2048}
+              placeholder="留空仅发回车"
+              value={draft.keepaliveText ?? ''}
+              onChange={e => change({ ...draft, keepaliveText: e.target.value.replace(/[\r\n]/g, '') })}
+            /></label>
+          </div>
+          <small>连接后在侧栏勾选「空闲保活」生效；留空仅发送回车，手动输入自动重置计时。</small>
+        </div>
+        {connected && <small>修改串口硬件参数将在下次连接时生效；空闲保活参数保存后立即更新。</small>}
         <small>默认收到可打印输出后自动保存到下载目录的 serial 文件夹，清屏不影响日志。</small>
       </>;
     }}

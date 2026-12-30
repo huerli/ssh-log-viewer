@@ -16,6 +16,8 @@ export type SerialNode = {
   stop: 1 | 2;
   flow: 'none' | 'hardware' | 'software';
   end: 'CRLF' | 'CR' | 'LF' | 'NONE';
+  keepaliveInterval?: number;
+  keepaliveText?: string;
 };
 export type WorkspaceTab = { id: SessionId; kind: SessionKind; title: string; connectionName?: string; profileName?: string };
 export type Bookmark = { line: number; note: string; color: string };
@@ -86,6 +88,7 @@ declare global {
       serialConnect(node: SerialNode): Promise<void>;
       serialWrite(text: string): Promise<void>;
       serialClose(): Promise<void>;
+      serialSetKeepalive(enabled: boolean, intervalSecs: number, payload: string): Promise<void>;
       serialRecording(mode: string, append: boolean): Promise<string | null>;
       serialSaveOutput(): Promise<string | null>;
       telnetRecording(mode: string, append: boolean): Promise<string | null>;
@@ -99,6 +102,7 @@ declare global {
       telnetConnect(host: string, port: number, name?: string): Promise<void>;
       telnetWrite(text: string): Promise<void>;
       telnetClose(): Promise<void>;
+      telnetSetKeepalive(enabled: boolean, intervalSecs: number, payload: string, display: string): Promise<void>;
       downloadedFiles(): Promise<string[]>;
       settings(): Promise<{ sshLogMode?: string; telnetLogMode?: string; serialLogMode?: string; serialEnabled?: boolean; sshEnabled?: boolean; telnetEnabled?: boolean; searchHistory?: string[]; profiles: Profile[]; theme?: string; logFont?: LogFont; version?: string; selectedProfile?: string; directories: { download: string; extract: string }; jumpProfiles: JumpProfile[]; selectedJump?: string; localPaths?: string[] }>;
       openFolder(path: string): Promise<void>;

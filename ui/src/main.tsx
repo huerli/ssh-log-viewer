@@ -15,7 +15,7 @@ import { SqliteViewer } from './SqliteViewer';
 import { CaptureViewer } from './CaptureViewer';
 import { UpdateControl } from './UpdateControl';
 import { AppSettings, terminalProtocols, shortcutName } from './AppSettings';
-import { serialTabTitle } from './serialNodes';
+import { isValidKeepaliveInterval, isValidKeepaliveText, serialTabTitle } from './serialNodes';
 import { reliableDbSlotSize } from '../shared/reliable-db.mjs';
 import { InlineReliableDbViewer, ReliableDbViewer } from './ReliableDbViewer';
 import { filenamePattern } from '../shared/glob.mjs';
@@ -83,7 +83,14 @@ function parseConnectionTransfer(value: unknown): ConnectionTransfer {
   const directTelnetNodes = (directValue as unknown[]).map((value, index) => {
     if (!value || typeof value !== 'object') throw new Error(`Telnet 直连 ${index + 1}格式无效`);
     const item = value as Record<string, unknown>;
-    return { name: typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 200) : '', host: transferString(item.host, `Telnet 直连 ${index + 1}主机`), port: transferPort(item.port, `Telnet 直连 ${index + 1}`), sshProfile: item.sshProfile === undefined ? undefined : transferString(item.sshProfile, "关联 SSH 配置", 200) };
+    return {
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 200) : '',
+      host: transferString(item.host, `Telnet 直连 ${index + 1}主机`),
+      port: transferPort(item.port, `Telnet 直连 ${index + 1}`),
+      sshProfile: item.sshProfile === undefined ? undefined : transferString(item.sshProfile, "关联 SSH 配置", 200),
+      ...(isValidKeepaliveInterval(item.keepaliveInterval) ? { keepaliveInterval: item.keepaliveInterval } : {}),
+      ...(isValidKeepaliveText(item.keepaliveText) ? { keepaliveText: item.keepaliveText } : {}),
+    };
   });
   const webTelnetNodes = (webValue as unknown[]).map((value, index) => {
     if (!value || typeof value !== 'object') throw new Error(`Telnet Web 节点 ${index + 1}格式无效`);

@@ -4,14 +4,38 @@ use std::sync::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
-use tokio::time::{timeout, Duration};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{sleep_until, timeout, Duration, Instant};
 
 pub type TelnetEmitFn = Arc<dyn Fn(serde_json::Value) + Send + Sync>;
 
+struct KeepaliveConfig {
+    interval: Duration,
+    payload: Vec<u8>,
+    display: String,
+}
+
+enum TelnetCommand {
+    Raw(Vec<u8>),
+    UserInput(Vec<u8>),
+    SetKeepalive(Option<KeepaliveConfig>, oneshot::Sender<()>),
+}
+
+fn escape_telnet_bytes(text: &str) -> Vec<u8> {
+    let raw = text.as_bytes();
+    let mut escaped = Vec::with_capacity(raw.len());
+    for &b in raw {
+        escaped.push(b);
+        if b == 255 {
+            escaped.push(255);
+        }
+    }
+    escaped
+}
+
 struct ActiveTelnet {
     id: u64,
-    tx: mpsc::UnboundedSender<Vec<u8>>,
+    tx: mpsc::UnboundedSender<TelnetCommand>,
     abort_handle: tokio::task::AbortHandle,
 }
 
@@ -45,17 +69,64 @@ impl TelnetClient {
         let Some(ref conn) = *guard else {
             return Err("Telnet 未连接".to_string());
         };
-        let raw = text.as_bytes();
-        let mut escaped = Vec::with_capacity(raw.len());
-        for &b in raw {
-            escaped.push(b);
-            if b == 255 {
-                escaped.push(255);
+        conn.tx
+            .send(TelnetCommand::UserInput(escape_telnet_bytes(text)))
+            .map_err(|_| "Telnet 未连接".to_string())
+    }
+
+    pub async fn set_keepalive(
+        &self,
+        enabled: bool,
+        interval_secs: u64,
+        payload: String,
+        display: String,
+    ) -> Result<(), String> {
+        let config = if enabled {
+            if !(5..=3600).contains(&interval_secs) {
+                return Err("空闲保活间隔需在 5 至 3600 秒之间".to_string());
+            }
+            if payload.is_empty() {
+                return Err("空闲保活发送内容无效".to_string());
+            }
+            if payload.len() > 4096 {
+                return Err("空闲保活发送内容不能超过 4096 字节".to_string());
+            }
+            Some(KeepaliveConfig {
+                interval: Duration::from_secs(interval_secs),
+                payload: escape_telnet_bytes(&payload),
+                display,
+            })
+        } else {
+            None
+        };
+        let (ack, applied) = oneshot::channel();
+        {
+            let guard = self.active.lock().unwrap();
+            let Some(ref conn) = *guard else {
+                return if enabled {
+                    Err("Telnet 未连接".to_string())
+                } else {
+                    Ok(())
+                };
+            };
+            if conn.tx.send(TelnetCommand::SetKeepalive(config, ack)).is_err() {
+                return if enabled {
+                    Err("Telnet 未连接".to_string())
+                } else {
+                    Ok(())
+                };
             }
         }
-        conn.tx
-            .send(escaped)
-            .map_err(|_| "Telnet 未连接".to_string())
+        match applied.await {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                if enabled {
+                    Err("Telnet 未连接".to_string())
+                } else {
+                    Ok(())
+                }
+            }
+        }
     }
 
     pub async fn connect(&self, host: &str, port: u16) -> Result<(), String> {
@@ -72,17 +143,62 @@ impl TelnetClient {
             .map_err(|e| format!("Telnet 连接失败：{e}"))?;
 
         let (mut reader, mut writer) = stream.into_split();
-        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<TelnetCommand>();
         let tx_iac = tx.clone();
 
         let active_ref = Arc::clone(&self.active);
         let emit_ref = Arc::clone(&self.emit);
+        let emit_write = Arc::clone(&self.emit);
 
         let handle = tokio::spawn(async move {
             let write_task = tokio::spawn(async move {
-                while let Some(data) = rx.recv().await {
-                    if writer.write_all(&data).await.is_err() {
-                        break;
+                let mut keepalive: Option<KeepaliveConfig> = None;
+                let mut next_keepalive: Option<Instant> = None;
+                loop {
+                    tokio::select! {
+                        cmd = rx.recv() => match cmd {
+                            Some(TelnetCommand::Raw(data)) => {
+                                if writer.write_all(&data).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Some(TelnetCommand::UserInput(data)) => {
+                                if let Some(ref cfg) = keepalive {
+                                    next_keepalive = Some(Instant::now() + cfg.interval);
+                                }
+                                if writer.write_all(&data).await.is_err() {
+                                    break;
+                                }
+                                if let Some(ref cfg) = keepalive {
+                                    next_keepalive = Some(Instant::now() + cfg.interval);
+                                }
+                            }
+                            Some(TelnetCommand::SetKeepalive(cfg, ack)) => {
+                                next_keepalive = cfg.as_ref().map(|c| Instant::now() + c.interval);
+                                keepalive = cfg;
+                                let _ = ack.send(());
+                            }
+                            None => break,
+                        },
+                        _ = async {
+                            match next_keepalive {
+                                Some(deadline) => sleep_until(deadline).await,
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            if let Some(ref cfg) = keepalive {
+                                if writer.write_all(&cfg.payload).await.is_err() {
+                                    break;
+                                }
+                                next_keepalive = Some(Instant::now() + cfg.interval);
+                                emit_write(serde_json::json!({
+                                    "type": "telnet-keepalive-sent",
+                                    "message": cfg.display,
+                                }));
+                            } else {
+                                next_keepalive = None;
+                            }
+                        }
                     }
                 }
             });
@@ -121,9 +237,9 @@ impl TelnetClient {
                                 }
                                 2 => {
                                     if command == 253 {
-                                        let _ = tx_iac.send(vec![255, 252, byte]);
+                                        let _ = tx_iac.send(TelnetCommand::Raw(vec![255, 252, byte]));
                                     } else if command == 251 {
-                                        let _ = tx_iac.send(vec![255, 254, byte]);
+                                        let _ = tx_iac.send(TelnetCommand::Raw(vec![255, 254, byte]));
                                     }
                                     state = 0;
                                 }

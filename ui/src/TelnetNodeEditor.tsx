@@ -4,10 +4,28 @@ import { useViewer } from './session-context';
 import type { Profile } from './types';
 
 import { readDirectNodes, readWebNodes, updateDirectNode, deleteWebNode, saveWebNode, type DirectNode, type DirectDraft, type WebNode } from './telnetNodes';
+import {
+  DEFAULT_KEEPALIVE_INTERVAL,
+  MAX_KEEPALIVE_INTERVAL,
+  MIN_KEEPALIVE_INTERVAL,
+  isValidKeepaliveInterval,
+  isValidKeepaliveText,
+  normalizeKeepalive,
+} from './serialNodes';
 
 export type EditorMode = 'direct' | 'web';
 type WebDraft = { name: string; address: string; username: string; password: string; remember: boolean; token: string; device: string; sshByDevice?: Record<string, string> };
-const newDirectDraft = (): DirectDraft => ({ name: '', host: '', port: 23 });
+const newDirectDraft = (): DirectDraft => ({
+  name: '',
+  host: '',
+  port: 23,
+  keepaliveInterval: DEFAULT_KEEPALIVE_INTERVAL,
+  keepaliveText: '',
+});
+const withDirectKeepalive = (draft: DirectDraft): DirectDraft => {
+  const { interval, text } = normalizeKeepalive(draft);
+  return { ...draft, keepaliveInterval: interval, keepaliveText: text };
+};
 const newWebDraft = (): WebDraft => ({ name: '', address: '', username: '', password: '', remember: true, token: '', device: '' });
 
 type Props = {
@@ -60,19 +78,42 @@ export function TelnetNodeEditor(props: Props) {
   }}>
     <option value="direct">本地直连</option><option value="web">Web 端连接</option>
   </select></label>;
-  if (mode === 'direct') return <NodeEditor<DirectDraft> key="direct" title="直连 Telnet 节点" initialId={initialId} initialDraft={startWithNewNode ? newDirectDraft() : props.directDraft}
+  if (mode === 'direct') return <NodeEditor<DirectDraft> key="direct" title="直连 Telnet 节点" initialId={initialId} initialDraft={startWithNewNode ? newDirectDraft() : withDirectKeepalive(props.directDraft)}
     createDraft={newDirectDraft} nodes={props.directNodes.map(node => ({ id: node.id, label: node.name + ' · ' + node.host + ':' + node.port }))}
     headerExtra={headerExtra} onClose={onClose}
     load={id => {
       const node = readDirectNodes().find(item => item.id === id);
       if (!node) throw new Error('直连节点已被删除。');
-      return { name: node.name, host: node.host, port: node.port, sshProfile: node.sshProfile };
+      return withDirectKeepalive({
+        name: node.name,
+        host: node.host,
+        port: node.port,
+        sshProfile: node.sshProfile,
+        keepaliveInterval: node.keepaliveInterval,
+        keepaliveText: node.keepaliveText,
+      });
     }}
     save={(draft, id) => {
       const host = draft.host.trim();
       if (!host || !Number.isInteger(draft.port) || draft.port < 1 || draft.port > 65535) throw new Error('请填写主机和有效端口（1–65535）。');
+      const interval = draft.keepaliveInterval ?? DEFAULT_KEEPALIVE_INTERVAL;
+      const text = draft.keepaliveText ?? '';
+      if (!isValidKeepaliveInterval(interval)) {
+        throw new Error(`空闲保活间隔需为 ${MIN_KEEPALIVE_INTERVAL} 至 ${MAX_KEEPALIVE_INTERVAL} 的整数秒。`);
+      }
+      if (!isValidKeepaliveText(text)) {
+        throw new Error('空闲保活发送内容需为单行文本且不超过 2048 个字符。');
+      }
       validateLink(draft.sshProfile);
-      const node = { id: id || crypto.randomUUID(), name: draft.name.trim() || host + ':' + draft.port, host, port: draft.port, sshProfile: draft.sshProfile };
+      const node = {
+        id: id || crypto.randomUUID(),
+        name: draft.name.trim() || host + ':' + draft.port,
+        host,
+        port: draft.port,
+        sshProfile: draft.sshProfile,
+        keepaliveInterval: interval,
+        keepaliveText: text,
+      };
       updateDirectNode(id, node);
       props.onDirectSaved(node);
     }}
@@ -86,6 +127,30 @@ export function TelnetNodeEditor(props: Props) {
       <NodeNameField value={draft.name} onChange={name => setDraft(old => ({ ...old, name }))} placeholder="选填，默认使用主机和端口" />
       <NodeHostFields host={draft.host} port={draft.port} onHostChange={host => setDraft(old => ({ ...old, host }))} onPortChange={port => setDraft(old => ({ ...old, port }))} />
       <SshLink profiles={props.profiles} value={draft.sshProfile} change={sshProfile => setDraft(old => ({ ...old, sshProfile }))} />
+      <div className="node-editor-keepalive">
+        <strong>空闲保活</strong>
+        <div className="node-editor-keepalive-fields">
+          <label>空闲间隔（秒）<input
+            type="number"
+            aria-label="空闲保活间隔（秒）"
+            required
+            min={MIN_KEEPALIVE_INTERVAL}
+            max={MAX_KEEPALIVE_INTERVAL}
+            step={1}
+            value={draft.keepaliveInterval ?? ''}
+            onChange={e => setDraft(old => ({ ...old, keepaliveInterval: e.target.value === '' ? undefined : Number(e.target.value) }))}
+          /></label>
+          <label>发送内容<input
+            type="text"
+            aria-label="空闲保活发送内容"
+            maxLength={2048}
+            placeholder="留空仅发回车"
+            value={draft.keepaliveText ?? ''}
+            onChange={e => setDraft(old => ({ ...old, keepaliveText: e.target.value.replace(/[\r\n]/g, '') }))}
+          /></label>
+        </div>
+        <small>连接后在侧栏勾选「空闲保活」生效；留空仅发送回车，手动输入自动重置计时。</small>
+      </div>
     </>}
   </NodeEditor>;
   return <NodeEditor<WebDraft> key="web" title="Web Telnet 节点" initialId={initialId} initialDraft={startWithNewNode ? newWebDraft() : props.webDraft}

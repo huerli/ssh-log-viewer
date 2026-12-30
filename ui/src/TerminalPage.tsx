@@ -17,8 +17,11 @@ import { SerialPortPicker, type SerialPickerGroup } from './SerialPortPicker';
 import { useSerialPorts } from './serialPorts';
 import {
   isTempSerialNode,
+  keepaliveTooltip,
   makeTempSerialNode,
+  normalizeKeepalive,
   readSerialNodes,
+  serialKeepalivePayload,
   serialLineEndings,
   serialNodeShortParams,
   serialSummary,
@@ -39,12 +42,6 @@ function waitForSerialLine(signal: AbortSignal) {
     }
     signal.addEventListener('abort', finish, { once: true });
   });
-}
-
-function serialEcho() {
-  // Serial consoles commonly echo input themselves and suppress it at password prompts.
-  try { return localStorage.getItem('serial-local-echo') === 'true'; }
-  catch { return false; }
 }
 
 function WebTelnetPeriodicSend({ connectionId }: { connectionId?: string }) {
@@ -243,14 +240,20 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
       pendingSshReconnect.current = false; onSshReconnect();
     }
   }, [isSsh, sshDisconnecting, sshConnecting, onSshReconnect]);
-  const [echo, setEcho] = useState(() => isSerial ? serialEcho() : !isSsh);
+  const [echo, setEcho] = useState(() => !isSsh && !isSerial);
   const echoRef = useRef(echo);
-  useEffect(() => {
-    if (isSerial && session.active && !serialSeed) {
-      echoRef.current = serialEcho();
-      setEcho(echoRef.current);
-    }
-  }, [isSerial, session.active, serialSeed]);
+  const [keepaliveEnabled, setKeepaliveEnabled] = useState(false);
+  const [keepalivePending, setKeepalivePending] = useState(false);
+  const [keepaliveError, setKeepaliveError] = useState('');
+  const keepaliveEnabledRef = useRef(false);
+  const appliedKeepalive = useRef<{ interval: number; text: string } | null>(null);
+  const openedDirectId = useRef('');
+  function resetKeepalive() {
+    keepaliveEnabledRef.current = false;
+    setKeepaliveEnabled(false);
+    setKeepaliveError('');
+    appliedKeepalive.current = null;
+  }
   const [logFile, setLogFile] = useState('');
   const [logError, setLogError] = useState('');
   const [searchText, setSearchText] = useState('');
@@ -373,7 +376,7 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
       void write(text).catch(error => { if (version === connectionVersion.current) setStatus(String(error)); });
     });
     const unsubscribe = api.onEvent(e => {
-      if (isTelnet && e.type === 'web-telnet-periodic-sent' && echoRef.current) {
+      if (isTelnet && (e.type === 'web-telnet-periodic-sent' || e.type === 'telnet-keepalive-sent') && echoRef.current) {
         term.writeln(e.message || '');
       }
       if (e.type === eventPrefix + '-data') {
@@ -385,7 +388,9 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
       if (e.type === eventPrefix + '-status') {
         if (isSerial && e.message !== '已连接' && connectedRef.current) connectionVersion.current++;
         // The backend retains the last output for Save As until a new session begins.
-        connectedRef.current = e.message === '已连接';
+        const nextConnected = e.message === '已连接';
+        if (connectedRef.current !== nextConnected) resetKeepalive();
+        connectedRef.current = nextConnected;
         setConnected(connectedRef.current);
         setStatus(e.message || '');
         if (isTelnet) {
@@ -560,7 +565,8 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
       searchAddon.current?.clearDecorations();
       setSearchText(''); setSearchMessage(''); searchingRef.current = false;
       webLineRef.current = '';
-      connectedRef.current = false; setConnected(false); setStatus('连接中…'); try { if (webMode) {
+      connectedRef.current = false; setConnected(false); resetKeepalive(); setStatus('连接中…'); try { if (webMode) {
+        openedDirectId.current = '';
         if (!webAddress.trim()) { setEditorMode('web'); setStatus('请在设置中填写服务地址'); return; }
         if (!device.trim() || !telnetToken) {
           if (!webUser.trim()) { setEditorMode('web'); setStatus('请在设置中填写用户名和密码'); return; }
@@ -577,7 +583,10 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
         }
         if (!current()) return;
         await api.webTelnetConnect(webAddress, device.trim(), telnetToken, { name: webNodeName, deviceName });
-      } else await api.telnetConnect(host, port, directNodeName); } catch (error) { if (current()) setStatus(String(error)); } finally { connectLock.current = false; setBusy(false); }
+      } else {
+        openedDirectId.current = target.nodeId || '';
+        await api.telnetConnect(host, port, directNodeName);
+      } } catch (error) { if (current()) setStatus(String(error)); } finally { connectLock.current = false; setBusy(false); }
   }
   async function connectSerial(node?: SerialNode) {
     if (connectLock.current) return;
@@ -614,6 +623,7 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
     connectionVersion.current++;
     connectedRef.current = false;
     setConnected(false);
+    resetKeepalive();
     setBusy(true);
     setStatus('断开中…');
     try { await api.serialClose(); setStatus('已断开'); }
@@ -646,6 +656,65 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
     else void connectTelnet(true);
   };
   const liveSerial = connected ? openedSerial.current : undefined;
+  const activeSerialKeepalive = (() => {
+    const base = liveSerial || serialTarget;
+    const saved = base ? serialNodes.find(item => item.id === base.id) : undefined;
+    const cfg = normalizeKeepalive(saved || base);
+    const payload = base ? serialKeepalivePayload({ ...base, keepaliveInterval: cfg.interval, keepaliveText: cfg.text }) : '\r';
+    return { ...cfg, payload };
+  })();
+  const activeDirectKeepalive = (() => {
+    const id = connected ? openedDirectId.current : directNodeId;
+    const saved = id ? directNodes.find(item => item.id === id) : undefined;
+    const cfg = normalizeKeepalive(saved);
+    return { ...cfg, payload: cfg.text + '\r\n' };
+  })();
+  async function toggleKeepalive(checked: boolean) {
+    if (!connectedRef.current || busy || keepalivePending) return;
+    const version = connectionVersion.current;
+    const cfg = isSerial ? activeSerialKeepalive : activeDirectKeepalive;
+    setKeepalivePending(true);
+    setKeepaliveError('');
+    try {
+      if (isSerial) await api.serialSetKeepalive(checked, cfg.interval, cfg.payload);
+      else await api.telnetSetKeepalive(checked, cfg.interval, cfg.payload, cfg.text);
+      if (connectionVersion.current === version && connectedRef.current) {
+        keepaliveEnabledRef.current = checked;
+        setKeepaliveEnabled(checked);
+        appliedKeepalive.current = checked ? { interval: cfg.interval, text: cfg.text } : null;
+      }
+    } catch (error) {
+      if (connectionVersion.current === version) setKeepaliveError(String(error));
+    } finally {
+      setKeepalivePending(false);
+    }
+  }
+  useEffect(() => {
+    if ((!isSerial && !isTelnet) || !connected || !keepaliveEnabled) return;
+    if (isTelnet && connectedWebModeRef.current) return;
+    const cfg = isSerial ? activeSerialKeepalive : activeDirectKeepalive;
+    if (appliedKeepalive.current?.interval === cfg.interval && appliedKeepalive.current?.text === cfg.text) return;
+    appliedKeepalive.current = { interval: cfg.interval, text: cfg.text };
+    const version = connectionVersion.current;
+    const call = isSerial
+      ? api.serialSetKeepalive(true, cfg.interval, cfg.payload)
+      : api.telnetSetKeepalive(true, cfg.interval, cfg.payload, cfg.text);
+    void call.catch(error => {
+      if (connectionVersion.current === version) setKeepaliveError(String(error));
+    });
+  }, [
+    isSerial,
+    isTelnet,
+    connected,
+    keepaliveEnabled,
+    activeSerialKeepalive.interval,
+    activeSerialKeepalive.text,
+    activeSerialKeepalive.payload,
+    activeDirectKeepalive.interval,
+    activeDirectKeepalive.text,
+    activeDirectKeepalive.payload,
+    api,
+  ]);
   const serialStatusDetail = isSerial && !['已连接', '未连接', '连接中…', '断开中…', '已断开'].includes(status) ? status : '';
   const serialOffline = Boolean(serialTarget && serialDiscovery.scanned && !onlineSerialPaths.has(serialTarget.port));
   const serialChanged = liveSerial && (!serialTarget || liveSerial.id !== serialTarget.id || liveSerial.port !== serialTarget.port
@@ -738,13 +807,12 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
           <button className="primary" disabled={busy || !serialTarget || liveSerial?.port === serialTarget.port || serialOffline} onClick={() => void connectSerial(serialTarget)}>连接</button>
           <button disabled={busy || !connected} onClick={() => void disconnectSerial()}>断开</button>
           <button onClick={() => terminal.current?.clear()}>清屏</button>
-          <label><input type="checkbox" checked={echo} onChange={e => {
-            setEcho(e.target.checked);
-            echoRef.current = e.target.checked;
-            try { localStorage.setItem('serial-local-echo', String(e.target.checked)); }
-            catch { setStatus('无法保存串口本地回显偏好'); }
-          }} />本地回显</label>
+          <label title={keepaliveTooltip(activeSerialKeepalive.interval, activeSerialKeepalive.text)}>
+            <input type="checkbox" checked={keepaliveEnabled} disabled={!connected || busy || keepalivePending} onChange={e => void toggleKeepalive(e.target.checked)} />
+            空闲保活
+          </label>
         </div>
+        {keepaliveError && <small role="alert" style={{ color: 'var(--danger)', overflowWrap: 'anywhere' }}>{keepaliveError}</small>}
         {serialChanged && <small role="status" style={{ overflowWrap: 'anywhere' }}>当前收发仍使用 {liveSerial.port} · {serialSummary(liveSerial)}。新参数下次连接生效。</small>}
         {serialStatusDetail && <small role="alert" style={{ color: 'var(--danger)', overflowWrap: 'anywhere' }}>{serialStatusDetail}</small>}
       </div>
@@ -760,7 +828,20 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
       scanError={serialDiscovery.error}
       onRefresh={serialDiscovery.refresh}
       onClose={() => setSerialEditor(false)}
-      onSaved={node => { setSerialNodeId(node.id); setTempPort(''); setStatus(connected ? '已连接' : '未连接'); }}
+      onSaved={node => {
+        if (connectedRef.current && openedSerial.current && (openedSerial.current.id === node.id || (isTempSerialNode(openedSerial.current) && openedSerial.current.port === node.port))) {
+          openedSerial.current = {
+            ...openedSerial.current,
+            id: node.id,
+            name: node.name,
+            keepaliveInterval: node.keepaliveInterval,
+            keepaliveText: node.keepaliveText,
+          };
+        }
+        setSerialNodeId(node.id);
+        setTempPort('');
+        setStatus(connected ? '已连接' : '未连接');
+      }}
     />}
     {connectionSlot && isTelnet && createPortal(<section className="telnet-sidebar"><div className="panel-title">Telnet <span className={`connection-status telnet-connection-status${connected ? ' connected' : busy ? ' connecting' : ''}`} role="status" aria-label="Telnet 连接状态">{status}</span></div><div className="inline telnet-controls"><select aria-label="Telnet 连接选择" value={(webMode ? webNodeId : directNodeId) || ''} onChange={e => {
       const id = e.target.value;
@@ -775,14 +856,33 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
       {webNodes.length > 0 && <optgroup label="Web 端连接">
         {webNodes.map(node => <option key={node.id} value={node.id}>Web 端连接 · {node.name} · {node.address}</option>)}
       </optgroup>}
-    </select>{webMode && <><label>设备/车号<input aria-label="设备号或车号" value={deviceQuery || device} onChange={e => { deviceSearchVersion.current++; setDevice(''); setDeviceName(''); setDeviceQuery(e.target.value); setDeviceMatches([]); setDeviceSearchOpen(false); }} placeholder="输入设备号或车号关键词" /></label>{deviceSearchOpen && <div className="device-search-results" role="listbox" aria-label="设备搜索结果">{deviceSearching ? <small>搜索中…</small> : deviceSearchError ? <small>{deviceSearchError}</small> : deviceMatches.length ? deviceMatches.map(item => <button role="option" aria-selected={device === item.number} key={item.number} title={`车号：${item.name || '未知'} · 设备号：${item.number}`} onClick={() => { deviceSearchVersion.current++; setDevice(item.number); setDeviceName(item.name); setDeviceQuery(''); setDeviceSearchOpen(false); setDeviceSearching(false); }}><i className={`device-status-dot ${item.online ? 'online' : 'offline'}`} aria-label={item.online ? '在线' : '离线'} />{`${item.name || '未知车号'} · ${item.number}`}</button>) : <small>没有匹配的设备</small>}</div>}</>}<div className="telnet-connection-actions"><button onClick={() => setEditorMode(webMode ? 'web' : 'direct')}>⚙ 设置</button><button ref={connectButton} className="primary" disabled={busy || !(webMode ? webAddress.trim() : host.trim())} onClick={() => void connectTelnet()}>连接</button><button onClick={() => { connectionVersion.current++; telnetFiles?.status(); setWebConnectionId(undefined); void api.telnetClose(); connectedRef.current = false; setConnected(false); setStatus('已断开'); }}>断开</button><button onClick={() => terminal.current?.clear()}>清屏</button><label><input type="checkbox" checked={echo} onChange={e => { setEcho(e.target.checked); echoRef.current = e.target.checked; }} />本地回显</label></div>
-      {(webConnectionId || (webMode && !connected)) && <WebTelnetPeriodicSend key={webConnectionId} connectionId={webConnectionId} />}
+    </select>{webMode && <><label>设备/车号<input aria-label="设备号或车号" value={deviceQuery || device} onChange={e => { deviceSearchVersion.current++; setDevice(''); setDeviceName(''); setDeviceQuery(e.target.value); setDeviceMatches([]); setDeviceSearchOpen(false); }} placeholder="输入设备号或车号关键词" /></label>{deviceSearchOpen && <div className="device-search-results" role="listbox" aria-label="设备搜索结果">{deviceSearching ? <small>搜索中…</small> : deviceSearchError ? <small>{deviceSearchError}</small> : deviceMatches.length ? deviceMatches.map(item => <button role="option" aria-selected={device === item.number} key={item.number} title={`车号：${item.name || '未知'} · 设备号：${item.number}`} onClick={() => { deviceSearchVersion.current++; setDevice(item.number); setDeviceName(item.name); setDeviceQuery(''); setDeviceSearchOpen(false); setDeviceSearching(false); }}><i className={`device-status-dot ${item.online ? 'online' : 'offline'}`} aria-label={item.online ? '在线' : '离线'} />{`${item.name || '未知车号'} · ${item.number}`}</button>) : <small>没有匹配的设备</small>}</div>}</>}<div className="telnet-connection-actions"><button onClick={() => setEditorMode(webMode ? 'web' : 'direct')}>⚙ 设置</button><button ref={connectButton} className="primary" disabled={busy || !(webMode ? webAddress.trim() : host.trim())} onClick={() => void connectTelnet()}>连接</button><button onClick={() => { connectionVersion.current++; telnetFiles?.status(); setWebConnectionId(undefined); void api.telnetClose(); connectedRef.current = false; setConnected(false); resetKeepalive(); setStatus('已断开'); }}>断开</button><button onClick={() => terminal.current?.clear()}>清屏</button><label><input type="checkbox" checked={echo} onChange={e => { setEcho(e.target.checked); echoRef.current = e.target.checked; }} />本地回显</label></div>
+      {(webConnectionId || (webMode && !connected)) ? <WebTelnetPeriodicSend key={webConnectionId} connectionId={webConnectionId} /> : <>
+        <label title={keepaliveTooltip(activeDirectKeepalive.interval, activeDirectKeepalive.text)}>
+          <input type="checkbox" checked={keepaliveEnabled} disabled={!connected || busy || keepalivePending} onChange={e => void toggleKeepalive(e.target.checked)} />
+          空闲保活
+        </label>
+        {keepaliveError && <small role="alert" style={{ color: 'var(--danger)', overflowWrap: 'anywhere' }}>{keepaliveError}</small>}
+      </>}
     </div></section>, connectionSlot)}
     {isTelnet && editorMode && <TelnetNodeEditor mode={editorMode} onClose={() => setEditorMode(null)} onModeChange={setEditorMode}
       profiles={telnetFiles?.profiles || []} directNodes={directNodes} webNodes={webNodes} initialId={editorMode === 'web' ? webNodeId : directNodeId}
-      directDraft={{ name: directNodeName, host, port, sshProfile: directNodes.find(n => n.id === directNodeId)?.sshProfile }}
+      directDraft={{
+        name: directNodeName,
+        host,
+        port,
+        sshProfile: directNodes.find(n => n.id === directNodeId)?.sshProfile,
+        keepaliveInterval: directNodes.find(n => n.id === directNodeId)?.keepaliveInterval,
+        keepaliveText: directNodes.find(n => n.id === directNodeId)?.keepaliveText,
+      }}
       webDraft={{ device, sshByDevice: webNodes.find(n => n.id === webNodeId)?.sshByDevice, name: webNodeName, address: webAddress, username: webUser, remember: rememberPassword, password: webPassword, token: telnetToken }}
-      onDirectSaved={node => { selectDirectNode(node); setWebMode(false); }}
+      onDirectSaved={node => {
+        if (connectedRef.current && !connectedWebModeRef.current && !openedDirectId.current && node.host === host && node.port === port) {
+          openedDirectId.current = node.id;
+        }
+        selectDirectNode(node);
+        setWebMode(false);
+      }}
       onWebSaved={(node, draft) => {
         if (node.address !== webAddress || node.username !== webUser || (webNodeId && node.id !== webNodeId)) selectWebNode(node);
         if (device !== draft.device.trim()) {
