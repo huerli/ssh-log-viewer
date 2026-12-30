@@ -38,15 +38,27 @@ export function uid() {
 export function loadStore() {
   const defaultCmds = [
     {
-      id: 'default',
-      name: '内置常用',
+      id: 'cat_query',
+      name: '设备查询',
       commands: [
-        { id: 'bi_1', name: 'dev-get-info', text: 'dev-get-info' },
-        { id: 'bi_2', name: 'net-link 7', text: 'net-link 7' },
-        { id: 'bi_3', name: 'debug gps in on', text: 'debug gps in on' },
-        { id: 'bi_4', name: 'system config running', text: 'system config running' },
-        { id: 'bi_5', name: 'montest reboot', text: 'montest reboot' },
-        { id: 'bi_6', name: 'debug all off', text: 'debug all off' },
+        { id: 'bi_1', name: 'dev-get-info', text: 'dev-get-info', confirm: false },
+        { id: 'bi_2', name: 'net-link 7', text: 'net-link 7', confirm: false },
+        { id: 'bi_4', name: 'system config running', text: 'system config running', confirm: false },
+      ],
+    },
+    {
+      id: 'cat_debug',
+      name: '调试控制',
+      commands: [
+        { id: 'bi_3', name: 'debug gps in on', text: 'debug gps in on', confirm: false },
+        { id: 'bi_6', name: 'debug all off', text: 'debug all off', confirm: false },
+      ],
+    },
+    {
+      id: 'cat_maint',
+      name: '系统维护',
+      commands: [
+        { id: 'bi_5', name: 'montest reboot', text: 'montest reboot', confirm: true },
       ],
     },
   ];
@@ -61,13 +73,63 @@ export function loadStore() {
         if (!g || !Array.isArray(g.commands)) continue;
         const custom = g.commands.filter((c) => c && !oldDefaultIds.has(c.id));
         if (custom.length) {
-          if (g.id === 'default') cmdGroups[0].commands.push(...custom);
+          if (g.id === 'default') extraGroups.push({ id: uid(), name: '自定义', commands: custom });
           else extraGroups.push({ ...g, commands: custom });
         }
       }
       if (extraGroups.length) cmdGroups.push(...extraGroups);
     }
     writeJson(KEYS.cmdGroups, cmdGroups);
+  } else {
+    let migrated = false;
+    const hasNewBuiltins = cmdGroups.some(
+      (g) => g && (g.id === 'cat_query' || g.id === 'cat_debug' || g.id === 'cat_maint'),
+    );
+    const defaultIdx = cmdGroups.findIndex((g) => g && g.id === 'default');
+    if (!hasNewBuiltins && defaultIdx >= 0) {
+      const defGroup = cmdGroups[defaultIdx];
+      const queryIds = new Set(['bi_1', 'bi_2', 'bi_4']);
+      const debugIds = new Set(['bi_3', 'bi_6']);
+      const maintIds = new Set(['bi_5']);
+      const qCmds = [];
+      const dCmds = [];
+      const mCmds = [];
+      const customCmds = [];
+      for (const c of defGroup.commands || []) {
+        if (!c) continue;
+        const norm = typeof c.text === 'string' ? c.text.trim().toLowerCase() : '';
+        if (maintIds.has(c.id) || norm === 'montest reboot') {
+          mCmds.push({ ...c, confirm: typeof c.confirm === 'boolean' ? c.confirm : true });
+        } else if (queryIds.has(c.id)) {
+          qCmds.push({ ...c, confirm: Boolean(c.confirm) });
+        } else if (debugIds.has(c.id)) {
+          dCmds.push({ ...c, confirm: Boolean(c.confirm) });
+        } else {
+          customCmds.push(c);
+        }
+      }
+      const nextBuiltins = [];
+      if (qCmds.length) nextBuiltins.push({ id: 'cat_query', name: '设备查询', commands: qCmds });
+      if (dCmds.length) nextBuiltins.push({ id: 'cat_debug', name: '调试控制', commands: dCmds });
+      if (mCmds.length) nextBuiltins.push({ id: 'cat_maint', name: '系统维护', commands: mCmds });
+      if (customCmds.length) nextBuiltins.push({ id: 'cat_custom', name: '自定义', commands: customCmds });
+      if (nextBuiltins.length) {
+        cmdGroups.splice(defaultIdx, 1, ...nextBuiltins);
+        migrated = true;
+      }
+    }
+    for (const g of cmdGroups) {
+      if (!g || !Array.isArray(g.commands)) continue;
+      for (const c of g.commands) {
+        if (!c || typeof c.confirm === 'boolean') continue;
+        const norm = typeof c.text === 'string' ? c.text.trim().toLowerCase() : '';
+        if (c.id === 'bi_5' || norm === 'montest reboot') {
+          c.confirm = true;
+          migrated = true;
+        }
+      }
+    }
+    if (migrated) writeJson(KEYS.cmdGroups, cmdGroups);
   }
   return {
     sshProfiles: readJson(KEYS.sshProfiles, []),
@@ -86,6 +148,8 @@ export function loadStore() {
         termFontSize: 10.5,
         termWrap: false,
         localEcho: { ssh: false, telnet: true, web: true },
+        dangerCmdGuard: true,
+        activeCmdCat: 'cat_query',
       },
       readJson(KEYS.prefs, {}),
     ),
@@ -219,6 +283,7 @@ export function parseCommandGroupsJson(text) {
           id: uid(),
           name: c.name.trim().slice(0, 80),
           text: c.text,
+          confirm: Boolean(c.confirm),
         })),
     };
   });

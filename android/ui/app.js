@@ -322,6 +322,7 @@ function applyOrientation() {
 // === Sheet Controller ===
 function closeSheet() {
   overlayEl.hidden = true;
+  overlayEl.classList.remove('centerModal');
   overlayEl.innerHTML = '';
   state.sheetDismiss = null;
   state.sheetDismissable = true;
@@ -331,16 +332,26 @@ function openSheet(titleHtml, bodyHtml, opts = {}) {
   const dismissable = opts.dismissable !== false;
   state.sheetDismissable = dismissable;
   state.sheetDismiss = opts.onDismiss || null;
-  overlayEl.innerHTML = `
-    <div class="sheet ${opts.className || ''}">
-      <div class="sheetHandle"></div>
-      <div class="sheetHeader">
-        <div class="sheetTitle">${titleHtml}</div>
-        ${dismissable ? `<button type="button" class="sheetClose" id="sheetCloseBtn" aria-label="关闭">${icon('close', 16)}</button>` : ''}
+  overlayEl.classList.toggle('centerModal', Boolean(opts.center));
+  if (opts.center) {
+    overlayEl.innerHTML = `
+      <div class="dialogCard ${opts.className || ''}">
+        ${titleHtml ? `<div class="sheetHeader"><div class="sheetTitle">${titleHtml}</div>${dismissable ? `<button type="button" class="sheetClose" id="sheetCloseBtn" aria-label="关闭">${icon('close', 16)}</button>` : ''}</div>` : ''}
+        ${bodyHtml}
       </div>
-      ${bodyHtml}
-    </div>
-  `;
+    `;
+  } else {
+    overlayEl.innerHTML = `
+      <div class="sheet ${opts.className || ''}">
+        <div class="sheetHandle"></div>
+        <div class="sheetHeader">
+          <div class="sheetTitle">${titleHtml}</div>
+          ${dismissable ? `<button type="button" class="sheetClose" id="sheetCloseBtn" aria-label="关闭">${icon('close', 16)}</button>` : ''}
+        </div>
+        ${bodyHtml}
+      </div>
+    `;
+  }
   overlayEl.hidden = false;
   const x = $('#sheetCloseBtn');
   if (x) {
@@ -679,7 +690,12 @@ async function handleImportCommandGroups() {
     const groups = parseCommandGroupsJson(decodeBase64Utf8(picked.base64));
     store.cmdGroups.push(...groups);
     saveKey(store, 'cmdGroups');
+    if (groups[0]?.id) {
+      store.prefs.activeCmdCat = groups[0].id;
+      saveKey(store, 'prefs');
+    }
     toast(`已导入 ${groups.length} 个常用命令分组`);
+    render();
   } catch (err) {
     toast(err.message);
   }
@@ -1566,17 +1582,89 @@ function recordTermHistory(session, cmd) {
   session.histIdx = session.history.length;
 }
 
-function triggerTemplateCommand(session, tmpl) {
+const DANGER_CMD_RULES = [
+  /\breboot\b/i,
+  /\bpoweroff\b/i,
+  /\bshutdown\b/i,
+  /\bhalt\b/i,
+  /\brm\s+-[^\n]*r[^\n]*f|\brm\s+-[^\n]*f[^\n]*r/i,
+  /\bmkfs(\.\w+)?\b/i,
+];
+
+function isDangerCmdGuardEnabled() {
+  return store.prefs.dangerCmdGuard !== false;
+}
+
+function needsManualDangerConfirm(cmdText) {
+  const norm = String(cmdText || '').trim().toLowerCase();
+  if (!norm) return false;
+  for (const g of store.cmdGroups) {
+    for (const c of g.commands || []) {
+      if (c && c.confirm && typeof c.text === 'string' && c.text.trim().toLowerCase() === norm) {
+        return true;
+      }
+    }
+  }
+  if (!isDangerCmdGuardEnabled()) return false;
+  return DANGER_CMD_RULES.some((re) => re.test(norm));
+}
+
+function openCommandConfirmDialog(session, cmdText, onConfirm) {
+  openSheet(
+    '',
+    `
+      <div class="confirmHead">
+        <span class="confirmTitle">⚠ 确认发送</span>
+        <span class="tagChip">${esc(session.title)}</span>
+      </div>
+      <div class="confirmCmd">${esc(cmdText)}</div>
+      <div class="sheetActions">
+        <button type="button" class="btnSecondary" id="ccNo">取消</button>
+        <button type="button" class="btnDanger" id="ccYes">确认发送</button>
+      </div>
+    `,
+    { center: true },
+  );
+  $('#ccNo').onclick = () => {
+    closeSheet();
+    toast('已取消发送');
+  };
+  $('#ccYes').onclick = () => {
+    closeSheet();
+    if (!session.online) {
+      toast('当前会话已断开，请先重连');
+      return;
+    }
+    onConfirm();
+  };
+}
+
+function executeTermCommand(session, cmdText, opts = {}) {
+  if (!session) return;
+  if (!session.online) {
+    void reconnectTerminal(session);
+    return;
+  }
+  const doSend = () => {
+    recordTermHistory(session, cmdText);
+    sendTermCommand(session, cmdText + (session.protocol === 'ssh' ? '\r' : '\r\n'), cmdText);
+    if (typeof opts.onSent === 'function') opts.onSent();
+  };
+  const mustConfirm = Boolean(opts.confirm) || needsManualDangerConfirm(cmdText);
+  if (mustConfirm) {
+    openCommandConfirmDialog(session, cmdText, doSend);
+    return;
+  }
+  doSend();
+}
+
+function triggerTemplateCommand(session, cmdOrText) {
+  const isObj = cmdOrText && typeof cmdOrText === 'object';
+  const tmpl = isObj ? String(cmdOrText.text || '') : String(cmdOrText || '');
+  const forceConfirm = Boolean(isObj && cmdOrText.confirm);
   const vars = commandVariables(tmpl);
   if (!vars.length) {
-    if (session) {
-      if (!session.online) {
-        void reconnectTerminal(session);
-        return;
-      }
-      recordTermHistory(session, tmpl);
-      sendTermCommand(session, tmpl + (session.protocol === 'ssh' ? '\r' : '\r\n'), tmpl);
-    }
+    executeTermCommand(session, tmpl, { confirm: forceConfirm });
     return;
   }
   openSheet(
@@ -1598,76 +1686,239 @@ function triggerTemplateCommand(session, tmpl) {
     try {
       const rendered = renderCommand(tmpl, vals);
       closeSheet();
-      if (session) {
-        recordTermHistory(session, rendered);
-        sendTermCommand(session, rendered + (session.protocol === 'ssh' ? '\r' : '\r\n'), rendered);
-      }
+      executeTermCommand(session, rendered, { confirm: forceConfirm });
     } catch (err) {
       toast(err.message);
     }
   };
 }
 
+function getActiveCmdGroupId() {
+  const cur = store.prefs.activeCmdCat;
+  if (cur === 'all') return 'all';
+  if (store.cmdGroups.some((g) => g.id === cur)) return cur;
+  return store.cmdGroups[0]?.id || 'all';
+}
+
+function getVisibleQuickCommands() {
+  const activeId = getActiveCmdGroupId();
+  if (activeId === 'all') {
+    return store.cmdGroups.flatMap((g) => g.commands || []);
+  }
+  const g = store.cmdGroups.find((x) => x.id === activeId);
+  return g ? g.commands || [] : [];
+}
+
+function openCategoryEditor(session, existing = null) {
+  openSheet(
+    `<span>${existing ? '重命名命令分类' : '新建命令分类'}</span>`,
+    `
+      <div class="formRow"><label>分类名称</label><input id="catNameInp" value="${esc(existing?.name || '')}" placeholder="如：GPS 调试 / 车载运维" /></div>
+      <div class="sheetActions">
+        <button type="button" class="btnSecondary" id="catNo">返回</button>
+        <button type="button" class="btnPrimary" id="catOk">保存</button>
+      </div>
+    `,
+  );
+  $('#catNo').onclick = () => openQuickCommandSheet(session);
+  $('#catOk').onclick = () => {
+    const name = $('#catNameInp').value.trim().slice(0, 40);
+    if (!name) return toast('请输入分类名称');
+    if (existing) {
+      existing.name = name;
+      toast(`已重命名为「${name}」`);
+    } else {
+      const next = { id: uid(), name, commands: [] };
+      store.cmdGroups.push(next);
+      store.prefs.activeCmdCat = next.id;
+      saveKey(store, 'prefs');
+      toast(`已新建分类「${name}」`);
+    }
+    saveKey(store, 'cmdGroups');
+    render();
+    openQuickCommandSheet(session);
+  };
+}
+
+function openQuickCommandEditor(session, group, existing = null) {
+  if (!store.cmdGroups.length) {
+    store.cmdGroups.push({ id: 'cat_query', name: '设备查询', commands: [] });
+    saveKey(store, 'cmdGroups');
+  }
+  const activeId = getActiveCmdGroupId();
+  const defaultGid = group?.id || (activeId !== 'all' ? activeId : store.cmdGroups[0].id);
+  openSheet(
+    `<span>${existing ? '编辑快捷命令' : '新增快捷命令'}</span>`,
+    `
+      <div class="formRow"><label>所属分类</label>
+        <select id="ncCat">
+          ${store.cmdGroups.map((g) => `<option value="${esc(g.id)}" ${g.id === defaultGid ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="formRow"><label>名称</label><input id="ncName" value="${esc(existing?.name || '')}" placeholder="如：查看报错日志" /></div>
+      <div class="formRow"><label>命令内容（可用 {{变量}} 占位）</label><input id="ncText" value="${esc(existing?.text || '')}" placeholder="grep -n ERROR {{日志路径}}" /></div>
+      <label class="checkRow">
+        <input type="checkbox" id="ncConfirm" ${existing?.confirm ? 'checked' : ''} />
+        <span>发送前需要二次确认（快捷栏标红警示）</span>
+      </label>
+      <div class="sheetActions">
+        ${existing ? `<button type="button" class="btnDanger" id="ncDel">删除</button>` : `<button type="button" class="btnSecondary" id="ncNo">返回</button>`}
+        <button type="button" class="btnPrimary" id="ncOk">保存</button>
+      </div>
+    `,
+  );
+  if ($('#ncNo')) $('#ncNo').onclick = () => openQuickCommandSheet(session);
+  if ($('#ncDel')) {
+    $('#ncDel').onclick = () => {
+      if (group && Array.isArray(group.commands)) {
+        group.commands = group.commands.filter((c) => c.id !== existing.id);
+      }
+      saveKey(store, 'cmdGroups');
+      render();
+      openQuickCommandSheet(session);
+      toast('已删除快捷命令');
+    };
+  }
+  $('#ncOk').onclick = () => {
+    const targetGid = $('#ncCat')?.value || defaultGid;
+    const name = $('#ncName').value.trim();
+    const text = $('#ncText').value.trim();
+    const confirm = Boolean($('#ncConfirm')?.checked);
+    if (!name || !text) return toast('请填写名称和命令');
+    const targetGroup = store.cmdGroups.find((g) => g.id === targetGid) || store.cmdGroups[0];
+    if (!Array.isArray(targetGroup.commands)) targetGroup.commands = [];
+    if (existing) {
+      if (group && group.id !== targetGroup.id && Array.isArray(group.commands)) {
+        group.commands = group.commands.filter((c) => c.id !== existing.id);
+        targetGroup.commands.push(existing);
+      }
+      existing.name = name;
+      existing.text = text;
+      existing.confirm = confirm;
+    } else {
+      targetGroup.commands.push({ id: uid(), name, text, confirm });
+    }
+    store.prefs.activeCmdCat = targetGroup.id;
+    saveKey(store, 'prefs');
+    saveKey(store, 'cmdGroups');
+    render();
+    openQuickCommandSheet(session);
+    toast(confirm ? '已保存（开启二次确认）' : '已保存快捷命令');
+  };
+}
+
 function openQuickCommandSheet(session) {
   const groups = store.cmdGroups;
+  const activeId = getActiveCmdGroupId();
+  const activeGroup = activeId === 'all' ? null : groups.find((g) => g.id === activeId) || null;
+  const guardOn = isDangerCmdGuardEnabled();
+  const rows = activeGroup
+    ? (activeGroup.commands || []).map((cmd) => ({ group: activeGroup, cmd }))
+    : groups.flatMap((g) => (g.commands || []).map((cmd) => ({ group: g, cmd })));
+  const cmdMap = new Map(rows.map((r) => [r.cmd.id, r]));
+
   openSheet(
-    `<span>快捷命令</span>`,
+    `<span>快捷命令与分类</span>`,
     `
-      ${groups
-        .map(
-          (g) => `
-        <div class="sectionHead"><span>${esc(g.name)}</span></div>
-        <div class="quickCmdGrid">
-          ${g.commands
-            .map(
-              (c) => `<button type="button" class="cmdBtn" data-cmd-text="${esc(c.text)}">
-                <strong>${esc(c.name)}</strong><code>${esc(c.text)}</code>
-              </button>`,
-            )
-            .join('')}
-        </div>
-      `,
-        )
-        .join('')}
+      <div class="catChipBar">
+        ${groups
+          .map(
+            (g) => `<button type="button" class="catChip ${activeId === g.id ? 'active' : ''}" data-sc="${esc(g.id)}">${esc(g.name)} (${(g.commands || []).length})</button>`,
+          )
+          .join('')}
+        <button type="button" class="catChip ${activeId === 'all' ? 'active' : ''}" data-sc="all">全部</button>
+        <button type="button" class="catChip add" id="qcAddCat">+ 新建分类</button>
+      </div>
+      ${
+        activeGroup
+          ? `<div class="catMetaBar">
+              <span>当前分类：<b>${esc(activeGroup.name)}</b>（${(activeGroup.commands || []).length} 条）</span>
+              <div class="catMetaOps">
+                <button type="button" class="miniLink" id="qcRenCat">重命名</button>
+                ${groups.length > 1 ? `<button type="button" class="miniLink bad" id="qcDelCat">删除分类</button>` : ''}
+              </div>
+            </div>`
+          : `<div class="catMetaBar"><span>全部分类汇总（共 ${rows.length} 条命令）</span></div>`
+      }
+      <div class="cmdList">
+        ${
+          rows.length
+            ? rows
+                .map(
+                  ({ group, cmd }) => `<div class="cmdRow ${cmd.confirm ? 'isWarn' : ''}">
+                    <button type="button" class="cmdMain" data-cmd-id="${esc(cmd.id)}">
+                      <span class="cmdTop">
+                        <strong>${esc(cmd.name)}</strong>
+                        ${activeId === 'all' ? `<span class="tagChip">${esc(group.name)}</span>` : ''}
+                        ${cmd.confirm ? '<span class="tagChip bad">⚠ 需确认</span>' : ''}
+                      </span>
+                      <code>${esc(cmd.text)}</code>
+                    </button>
+                    <button type="button" class="cmdEditBtn" data-cmd-edit="${esc(cmd.id)}">编辑</button>
+                  </div>`,
+                )
+                .join('')
+            : `<div style="padding:14px;text-align:center;" class="muted">当前分类暂无命令，点下方「+ 新增命令」添加</div>`
+        }
+      </div>
+      <button type="button" class="guardRow" id="qcGuard">
+        <span class="guardRowText">
+          <b>手动输入高危命令也二次确认</b>
+          <small>自动拦截 reboot / poweroff / shutdown / rm -rf 等</small>
+        </span>
+        <span class="tagChip ${guardOn ? 'ok' : ''}">${guardOn ? '已开启' : '已关闭'}</span>
+      </button>
       <div class="sheetActions">
         <button type="button" class="btnSecondary" id="qcImport">导入桌面命令 JSON</button>
         <button type="button" class="btnPrimary" id="qcAdd">+ 新增命令</button>
       </div>
     `,
   );
+
+  overlayEl.querySelectorAll('[data-sc]').forEach((btn) => {
+    btn.onclick = () => {
+      store.prefs.activeCmdCat = btn.getAttribute('data-sc');
+      saveKey(store, 'prefs');
+      render();
+      openQuickCommandSheet(session);
+    };
+  });
+  $('#qcAddCat').onclick = () => openCategoryEditor(session, null);
+  if ($('#qcRenCat')) $('#qcRenCat').onclick = () => openCategoryEditor(session, activeGroup);
+  if ($('#qcDelCat')) {
+    $('#qcDelCat').onclick = () => {
+      const removedName = activeGroup.name;
+      store.cmdGroups = store.cmdGroups.filter((g) => g.id !== activeGroup.id);
+      store.prefs.activeCmdCat = store.cmdGroups[0]?.id || 'all';
+      saveKey(store, 'cmdGroups');
+      saveKey(store, 'prefs');
+      render();
+      openQuickCommandSheet(session);
+      toast(`已删除分类「${removedName}」`);
+    };
+  }
+  $('#qcGuard').onclick = () => {
+    store.prefs.dangerCmdGuard = !isDangerCmdGuardEnabled();
+    saveKey(store, 'prefs');
+    toast(store.prefs.dangerCmdGuard ? '已开启手动高危命令拦截' : '已关闭手动高危命令拦截');
+    openQuickCommandSheet(session);
+  };
   $('#qcImport').onclick = async () => {
     closeSheet();
     await handleImportCommandGroups();
   };
-  $('#qcAdd').onclick = () => {
-    openSheet(
-      `<span>新增常用命令</span>`,
-      `
-        <div class="formRow"><label>名称</label><input id="ncName" placeholder="如：查看报错日志" /></div>
-        <div class="formRow"><label>命令内容（可用 {{变量}} 占位）</label><input id="ncText" placeholder="grep -n ERROR {{日志路径}}" /></div>
-        <div class="sheetActions">
-          <button type="button" class="btnSecondary" id="ncNo">取消</button>
-          <button type="button" class="btnPrimary" id="ncOk">保存</button>
-        </div>
-      `,
-    );
-    $('#ncNo').onclick = closeSheet;
-    $('#ncOk').onclick = () => {
-      const name = $('#ncName').value.trim();
-      const text = $('#ncText').value.trim();
-      if (!name || !text) return toast('请填写名称和命令');
-      if (!store.cmdGroups.length) store.cmdGroups.push({ id: 'default', name: '常用运维', commands: [] });
-      store.cmdGroups[0].commands.push({ id: uid(), name, text });
-      saveKey(store, 'cmdGroups');
-      closeSheet();
-      toast('已添加快捷命令');
-    };
-  };
-  overlayEl.querySelectorAll('[data-cmd-text]').forEach((btn) => {
+  $('#qcAdd').onclick = () => openQuickCommandEditor(session, activeGroup || store.cmdGroups[0] || null, null);
+  overlayEl.querySelectorAll('[data-cmd-id]').forEach((btn) => {
     btn.onclick = () => {
-      const tmpl = btn.getAttribute('data-cmd-text');
+      const entry = cmdMap.get(btn.getAttribute('data-cmd-id'));
       closeSheet();
-      triggerTemplateCommand(session, tmpl);
+      if (entry) triggerTemplateCommand(session, entry.cmd);
+    };
+  });
+  overlayEl.querySelectorAll('[data-cmd-edit]').forEach((btn) => {
+    btn.onclick = () => {
+      const entry = cmdMap.get(btn.getAttribute('data-cmd-edit'));
+      if (entry) openQuickCommandEditor(session, entry.group, entry.cmd);
     };
   });
 }
@@ -2298,7 +2549,8 @@ function renderTerminal() {
     state.termSessions.find((s) => s.id === state.activeTermId) || state.termSessions[0] || null;
   if (active) state.activeTermId = active.id;
 
-  const flatCmds = store.cmdGroups.flatMap((g) => g.commands || []).slice(0, 12);
+  const activeCatId = getActiveCmdGroupId();
+  const visibleCmds = getVisibleQuickCommands();
   const termFont = Number(store.prefs.termFontSize || 10.5);
   const termWrap = Boolean(store.prefs.termWrap);
 
@@ -2338,12 +2590,23 @@ function renderTerminal() {
               </div>`
             : ''
         }
-        <div class="termKeys">
+        <div class="catStrip" id="catStrip">
+          ${store.cmdGroups
+            .map(
+              (g) =>
+                `<button type="button" class="catTab ${activeCatId === g.id ? 'active' : ''}" data-cat-tab="${esc(g.id)}">${esc(g.name)} (${(g.commands || []).length})</button>`,
+            )
+            .join('')}
+          <button type="button" class="catTab ${activeCatId === 'all' ? 'active' : ''}" data-cat-tab="all">全部</button>
+        </div>
+        <div class="termKeys noTopBorder">
           <button type="button" class="keyBtn accent" id="btnQuickCmd">⚡ 管理</button>
-          ${flatCmds
+          ${visibleCmds
             .map(
               (c) =>
-                `<button type="button" class="keyBtn cmd" data-qcmd="${esc(c.text)}">${esc(c.name)}</button>`,
+                `<button type="button" class="keyBtn ${c.confirm ? 'cmdWarn' : 'cmd'}" data-qcmd-id="${esc(c.id)}">${
+                  c.confirm ? '<span class="warnMark">⚠</span>' : ''
+                }${esc(c.name)}</button>`,
             )
             .join('')}
           ${active.protocol === 'ssh' ? `<button type="button" class="keyBtn danger" data-seq="\x03">Ctrl+C</button>` : ''}
@@ -2404,8 +2667,19 @@ function renderTerminal() {
     $('#btnTermMore').onclick = () => openTermMoreSheet(active);
     if ($('#btnBarReconn')) $('#btnBarReconn').onclick = () => void reconnectTerminal(active);
     $('#btnQuickCmd').onclick = () => openQuickCommandSheet(active);
-    pageEl.querySelectorAll('[data-qcmd]').forEach((b) => {
-      b.onclick = () => triggerTemplateCommand(active, b.getAttribute('data-qcmd'));
+    pageEl.querySelectorAll('[data-cat-tab]').forEach((b) => {
+      b.onclick = () => {
+        store.prefs.activeCmdCat = b.getAttribute('data-cat-tab');
+        saveKey(store, 'prefs');
+        render();
+      };
+    });
+    pageEl.querySelectorAll('[data-qcmd-id]').forEach((b) => {
+      b.onclick = () => {
+        const id = b.getAttribute('data-qcmd-id');
+        const cmd = visibleCmds.find((c) => c.id === id);
+        if (cmd) triggerTemplateCommand(active, cmd);
+      };
     });
     pageEl.querySelectorAll('[data-seq]').forEach((b) => {
       b.onclick = () => sendTermCommand(active, b.getAttribute('data-seq'));
@@ -2438,9 +2712,17 @@ function renderTerminal() {
       }
       const inp = $('#termInp');
       const v = inp.value;
-      inp.value = '';
-      recordTermHistory(active, v);
-      sendTermCommand(active, v + (active.protocol === 'ssh' ? '\r' : '\r\n'), v);
+      if (!v.trim()) {
+        inp.value = '';
+        sendTermCommand(active, active.protocol === 'ssh' ? '\r' : '\r\n', '');
+        return;
+      }
+      executeTermCommand(active, v, {
+        onSent: () => {
+          const cur = $('#termInp');
+          if (cur && cur.value === v) cur.value = '';
+        },
+      });
     };
   }
 }

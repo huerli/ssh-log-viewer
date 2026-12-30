@@ -1,5 +1,15 @@
 # Log Viewer Android 验证记录
 
+## 2026-12-30 安卓独立通道上线 V0.1.3
+
+基于 `ssh-log-viewer` `2d0083a` 新增终端快捷命令**双行分类标签直切**（默认分为「设备查询」「调试控制」「系统维护」3 组与「全部」视图，老版本升级自动拆分迁移并保留已有自定义命令，在 `⚡ 管理` 中支持新建/重命名/删除分类与跨分类移动命令）及**高危命令居中二次确认**（内置 `montest reboot` 默认开启并标红 `⚠` 警示，点击发送时屏幕居中弹出紧凑确认卡片，支持单命令自定义开关与手动输入高危关键词拦截开关）。版本号递增至 `0.1.3`（`versionCode=1003`），归档 `android/docs/releases/V0.1.3.md`。
+
+- **构建与核验**：`node release-publisher/publish.mjs ssh-log-viewer --target android --build-only --clean`，干净隔离产出 `ssh-log-viewer/android/dist/ssh-log-viewer-0.1.3-android-test.apk`（`38,201,736` 字节，SHA-256 `63740cbdaf52c1a7c0b03e3a046dc7b52f55bdee0fa0a81d23ce18294be7de67`），签名证书 SHA-256 `40609441cdbc3d18d915e1835f623a6222d387ecc4c50edae80ae40d5c9501cc`（支持直接覆盖升级），`aapt2`、`apksigner`（v2/v3）、`zipalign -c -P 16 4` 与 `raw/lv_web_nodes`（8 个内置节点）逐字节校验通过。
+- **端到端与资源泄漏验证**：Windows Edge 无头触屏模式 + CDP 实测验证 `V0.1.2` 单分组老数据自动拆分迁移（`设备查询:3 / 调试控制:2 / 系统维护:1 / 自定义:1`）并回填 `montest reboot` 确认标记、双行分类标签切换与持久化、新建/重命名/删除分类、屏幕居中二次确认弹窗（`modalCenterY=422 / viewportCenterY=422`）取消不发送与确认发送、手动高危词拦截开关与显式关闭持久化；36 轮连续分类切换 + 居中确认取消 + `⚡ 管理` 编辑循环后强制 GC 采样：`Nodes=175→175→175→175`、`JSEventListeners=26→26→26→26`、`JSHeapUsedSize=722→746→750→750 KiB`，无泄漏（临时验证脚本已在测后清理）。
+- **公网发布与激活**：`node release-publisher/publish.mjs ssh-log-viewer --target android --skip-build`，远端合并校验 SHA-256 通过并原子激活 `V0.1.3`；公网校验 `https://64.81.112.231:9443/ssh-log-viewer/android/latest.json` 返回 `V0.1.3`（3 个资源）。
+
+---
+
 ## 2026-12-30 安卓独立通道上线 V0.1.2
 
 基于 `ssh-log-viewer` `61b6374` 精简终端顶部为单行标签栏 + `⋯` 更多抽屉、新增 SSH / Telnet / Web Telnet 原地重连与断线横幅、新增按协议独立的本地回显开关，并在 `MainActivity.kt` 中基于 Android KeyStore（`AES/GCM/NoPadding` 256 位密钥）新增 SSH / 跳板机 / Web 密码加密保存能力。版本号递增至 `0.1.2`（`versionCode=1002`），归档 `android/docs/releases/V0.1.2.md`。
