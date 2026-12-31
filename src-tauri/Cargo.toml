@@ -1,6 +1,6 @@
 [package]
 name = "ssh-log-viewer"
-version = "0.0.66"
+version = "0.0.67"
 description = "Log viewer and terminal for SSH, Telnet and serial ports"
 authors = ["huerli"]
 edition = "2021"
