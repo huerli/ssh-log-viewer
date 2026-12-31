@@ -1,5 +1,5 @@
 import React, { useId, useMemo } from 'react';
-import { NodeEditor, NodeNameField } from './NodeEditor';
+import { KeepaliveFields, NodeEditor, NodeNameField } from './NodeEditor';
 import {
   DEFAULT_KEEPALIVE_INTERVAL,
   MAX_KEEPALIVE_INTERVAL,
@@ -9,6 +9,7 @@ import {
   normalizeKeepalive,
   readSerialNodes,
   serialFlowLabels,
+  serialNodeShortParams,
   updateSerialNode,
 } from './serialNodes';
 import { SerialPortPicker, type SerialPickerGroup } from './SerialPortPicker';
@@ -76,7 +77,11 @@ export function SerialNodeEditor({
 
   return <NodeEditor<SerialNode>
     title="物理串口设置"
-    nodes={nodes.map(n => ({ id: n.id, label: n.name + ' · ' + n.port }))}
+    addLabel="新增串口节点"
+    nodes={nodes.map(node => ({
+      id: node.id, title: node.name, online: onlinePaths.has(node.port),
+      subtitle: `${node.port} · ${serialNodeShortParams(node)}`,
+    }))}
     initialId={selected?.id || ''}
     initialDraft={selected ? withKeepaliveDefaults(selected) : createDraft(initialPort)}
     createDraft={() => createDraft()}
@@ -137,7 +142,7 @@ export function SerialNodeEditor({
             <span>串口</span>
             <small>{scanning ? '正在查找…' : scanned ? `发现 ${ports.length} 个串口` : ''}</small>
           </div>
-          <div className="node-editor-picker">
+          <div className="ne-picker-row">
             <SerialPortPicker
               ariaLabel="串口"
               placeholder={scanning ? '正在查找串口…' : '请选择串口'}
@@ -150,7 +155,7 @@ export function SerialNodeEditor({
               emptyText="未检测到串口，接入设备后将自动显示。"
               onChange={port => change({ ...draft, port })}
             />
-            <button type="button" disabled={scanning} onClick={() => void onRefresh()}>{scanning ? '查找中…' : '刷新'}</button>
+            <button className="ne-btn" type="button" disabled={scanning} onClick={() => void onRefresh()}>{scanning ? '查找中…' : '刷新'}</button>
           </div>
         </div>
         {scanError ? <small role="alert">{scanError}</small> : draftMissing ? (
@@ -158,7 +163,7 @@ export function SerialNodeEditor({
             串口 {draft.port} 当前未检测到，已保留编辑草稿，不会自动替换。
           </div>
         ) : scanned && !ports.length && <small role="status">未检测到串口，接入设备后自动更新或点击刷新。</small>}
-        <div className="serial-parameters">
+        <div className="ne-grid-serial">
           <label>波特率<input type="number" required min={1} max={4000000} list={baudList} value={draft.baud || ''}
             onChange={e => change({ ...draft, baud: Number(e.target.value) })} /></label>
           <datalist id={baudList}>{[1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600].map(rate => <option key={rate} value={rate} />)}</datalist>
@@ -178,32 +183,13 @@ export function SerialNodeEditor({
             <option>CRLF</option><option>CR</option><option>LF</option><option value="NONE">无</option>
           </select></label>
         </div>
-        <div className="node-editor-keepalive">
-          <strong>空闲保活</strong>
-          <div className="node-editor-keepalive-fields">
-            <label>空闲间隔（秒）<input
-              type="number"
-              aria-label="空闲保活间隔（秒）"
-              required
-              min={MIN_KEEPALIVE_INTERVAL}
-              max={MAX_KEEPALIVE_INTERVAL}
-              step={1}
-              value={draft.keepaliveInterval ?? ''}
-              onChange={e => change({ ...draft, keepaliveInterval: e.target.value === '' ? undefined : Number(e.target.value) })}
-            /></label>
-            <label>发送内容<input
-              type="text"
-              aria-label="空闲保活发送内容"
-              maxLength={2048}
-              placeholder="留空仅发回车"
-              value={draft.keepaliveText ?? ''}
-              onChange={e => change({ ...draft, keepaliveText: e.target.value.replace(/[\r\n]/g, '') })}
-            /></label>
-          </div>
-          <small>连接后在侧栏勾选「空闲保活」生效；留空仅发送回车，手动输入自动重置计时。</small>
-        </div>
-        {connected && <small>修改串口硬件参数将在下次连接时生效；空闲保活参数保存后立即更新。</small>}
-        <small>默认收到可打印输出后自动保存到下载目录的 serial 文件夹，清屏不影响日志。</small>
+        <KeepaliveFields interval={draft.keepaliveInterval} text={draft.keepaliveText}
+          change={fields => change(old => ({ ...old, ...fields }))} />
+        {connected && <div className="ne-banner is-info">当前已连接：修改串口硬件参数将在下次连接时生效；空闲保活参数保存后立即更新。</div>}
+        <details className="ne-details">
+          <summary>会话日志自动保存说明</summary>
+          <div className="ne-details-body">默认收到可打印输出后自动保存到下载目录的 serial 文件夹，清屏不影响日志。</div>
+        </details>
       </>;
     }}
   </NodeEditor>;

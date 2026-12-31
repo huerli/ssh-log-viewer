@@ -55,6 +55,7 @@ export type ToolboxUpdaterDialogInstance = {
 export type ViewerEvent = { sessionId?: string; connectionId?: string; update?: UpdateState; paths?: string[]; result?: SearchResult; type: string; id?: string; requestId?: string; bytes?: number; size?: number; count?: number; kind?: string; state?: string; error?: string; destination?: string; file?: string; fileIndex?: number; files?: number; completedFiles?: number; failedFiles?: number; phase?: string; currentBytes?: number; currentSize?: number; source?: string; message?: string } & Partial<Doc>;
 declare global {
   const __APP_VERSION__: string;
+  const __PRESET_WEB_NODES__: { id: string; name: string; address: string }[];
   interface Window {
     ToolboxUpdaterDialog?: {
       create: (options: Record<string, unknown>) => ToolboxUpdaterDialogInstance;

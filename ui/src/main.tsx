@@ -1,4 +1,4 @@
-import { appendTelnetNodes, uniqueTransferName, readDirectNodes, readWebNodes, linkedProfile, updateSshLinks, type DirectNode as DirectTelnetNode, type WebNode as WebTelnetNode } from './telnetNodes';
+import { appendTelnetNodes, exportableWebNodes, uniqueTransferName, readDirectNodes, readWebNodes, linkedProfile, updateSshLinks, type DirectNode as DirectTelnetNode, type WebNode as WebTelnetNode } from './telnetNodes';
 import type { TerminalSeed } from './session-context';
 import { migrateLegacyLocalStorage, useNativeFileDrop } from './tauriBridge';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -761,7 +761,7 @@ function App({ seed, theme, setTheme, restoreTheme, serialEnabled, restoreSerial
         sshProfiles: settings.profiles.map(exportProfile),
         sshJumpProfiles: settings.jumpProfiles.map(exportJump),
         directTelnetNodes: readDirectNodes().map(({ id: _id, ...node }) => node),
-        webTelnetNodes: readWebNodes().map(({ id: _id, ...node }) => node),
+        webTelnetNodes: exportableWebNodes(),
       };
       const saved = await api.exportJsonConfig(`ssh-log-viewer-connections-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(payload, null, 2));
       if (!saved) { setConnectionTransferMessage('已取消导出'); return; }
@@ -875,6 +875,7 @@ function App({ seed, theme, setTheme, restoreTheme, serialEnabled, restoreSerial
         setProfile(linked); setSelectedProfile(current.name);
         if (lastSshProfile.current?.name === current.name) lastSshProfile.current = linked;
       }
+      return linked;
     } catch (cause) {
       const error = `跳板机已保存，未能关联到目标“${target.name}”。${String(cause)}`;
       setJumpPrompt({ target, id: jump.name!, jump, error });
@@ -1496,16 +1497,20 @@ function App({ seed, theme, setTheme, restoreTheme, serialEnabled, restoreSerial
 
     </div>
     {sshEditor && <NodeEditor<Profile> title="SSH 目标服务器节点" initialId={sshEditor.id} initialDraft={sshEditor.draft}
-      headerExtra={sshEditor.hint && <small className="hint">{sshEditor.hint}</small>}
-      nodes={profiles.map(p => ({ id: p.name, label: `${p.name} · ${p.username}@${p.host}:${p.port}` }))}
+      addLabel="新增目标服务器"
+      headerExtra={sshEditor.hint && <div className="ne-banner">{sshEditor.hint}</div>}
+      nodes={profiles.map(p => ({ id: p.name, title: p.name, subtitle: `${p.username}@${p.host}:${p.port}${p.jump?.enabled ? ' · 跳板' : ''}` }))}
       createDraft={() => ({ ...emptySsh })} load={async id => ({ ...emptySsh, ...await api.loadProfile(id, false) })}
       save={async (draft, id) => { await saveCurrentProfile(draft, id); setMessage('连接配置已保存'); }}
       remove={connecting ? undefined : deleteCurrentProfile} onClose={() => setSshEditor(null)}>
-      {(draft, setDraft, id) => <SshTargetFields key={id} draft={draft} setDraft={setDraft} library={jumpLibrary} />}
+      {(draft, setDraft, id) => <SshTargetFields key={id} isNew={!id} draft={draft} setDraft={setDraft} library={jumpLibrary} />}
     </NodeEditor>}
     {jumpPrompt && <JumpNodeEditor key={jumpPrompt.id} initialId={jumpPrompt.id} initialDraft={jumpPrompt.jump}
       hint={jumpPrompt.error || '请输入跳板机的登录密码，保存后再连接目标服务器。'}
-      library={jumpLibrary} onUse={jump => associateJump(jumpPrompt.target, jump)} onClose={() => setJumpPrompt(null)} />}
+      library={jumpLibrary} onUse={async jump => {
+        const linked = await associateJump(jumpPrompt.target, jump);
+        void run(() => connectSsh(linked));
+      }} onClose={() => setJumpPrompt(null)} />}
     {fontSettings && <div className="settings-backdrop" onClick={() => !fontSaving && setFontSettings(false)}><form className="directory-settings font-settings" role="dialog" aria-label="日志字体设置" onClick={e => e.stopPropagation()} onSubmit={e => { e.preventDefault(); setFontSaving(true); void run(async () => { const saved = await api.saveLogFont(fontDraft); setFont(saved); setFontSettings(false); }).finally(() => setFontSaving(false)); }}><div className="panel-title">日志字体设置<button type="button" aria-label="关闭字体设置" disabled={fontSaving} onClick={() => setFontSettings(false)}>×</button></div><label>字体名称<input aria-label="日志字体" list="log-font-options" maxLength={100} required value={fontDraft.family} onChange={e => setFontDraft({ ...fontDraft, family: e.target.value })} /></label><datalist id="log-font-options">{['Cascadia Code', 'Consolas', 'DejaVu Sans Mono', 'JetBrains Mono', 'Fira Code', 'Noto Sans Mono CJK SC', 'Microsoft YaHei'].map(family => <option key={family} value={family} />)}</datalist><label>字号（px）<input aria-label="日志字号" type="number" min={10} max={32} step={1} required value={Number.isNaN(fontDraft.size) ? '' : fontDraft.size} onChange={e => setFontDraft({ ...fontDraft, size: e.target.valueAsNumber })} /></label><p className="hint">可选择或输入本机已安装的字体名称；未安装的字体会使用备用字体。应用后日志正文、搜索结果及 SSH、Telnet 和串口终端同步生效，重启后保留。</p><div className="font-preview" style={{ fontFamily: logFontFamily(fontDraft.family), fontSize: `${Number.isFinite(fontDraft.size) ? Math.max(10, Math.min(32, fontDraft.size)) : 12}px` }}>2026-10-13 12:34:56 INFO 日志字体预览<br />连接成功 · ERROR 0123456789 AaBb<br />罗马数字 Ⅰ Ⅱ Ⅲ Ⅳ Ⅴ Ⅵ Ⅶ Ⅷ Ⅸ Ⅹ Ⅺ Ⅻ<br />混排 name=XⅡ9 · XⅢ9 · DK(机3) · 小写 ⅰ ⅱ ⅲ ⅳ</div>{error && <p className="settings-error">{error}</p>}<div className="inline"><button type="button" disabled={fontSaving} onClick={() => setFontDraft({ ...defaultLogFont })}>恢复默认</button><button className="primary" disabled={fontSaving}>{fontSaving ? '保存中…' : '应用并保存'}</button><button type="button" disabled={fontSaving} onClick={() => setFontSettings(false)}>取消</button></div></form></div>}
     {directorySettings && <AppSettings
       initialProtocol={telnetPage ? terminalMode : undefined} enabled={featureEnabled}

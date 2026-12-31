@@ -166,6 +166,11 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
     const version = ++deviceSearchVersion.current;
     setDeviceMatches([]); setDeviceSearchError(''); setDeviceSearchOpen(false); setDeviceSearching(false);
     if (!isTelnet || !webMode || !deviceQuery.trim() || !webAddress.trim()) return;
+    if (!webUser.trim()) {
+      setDeviceSearchOpen(true);
+      setDeviceSearchError('当前 Web 节点尚未填写账号，请点击「⚙ 设置」填写用户名和密码。');
+      return;
+    }
     let pending = true;
     const timer = setTimeout(async () => {
       setDeviceSearching(true); setDeviceSearchOpen(true);
@@ -560,6 +565,8 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
     const { host, port, webMode, webAddress, webUser, webPassword, rememberPassword, device, deviceName, token: telnetToken } = target;
     const webNodeName = target.name, directNodeName = target.name;
     if (!webMode && !host.trim()) { setEditorMode('direct'); setStatus('请在设置中填写主机和端口'); return; }
+    if (webMode && !webAddress.trim()) { setEditorMode('web'); setStatus('请在设置中填写服务地址'); return; }
+    if (webMode && (!device.trim() || !telnetToken) && !webUser.trim()) { setEditorMode('web'); setStatus('请在设置中填写用户名和密码'); return; }
     if (connectLock.current) return; if (session.beforeConnect({ kind: 'telnet', terminal: target })) return; if (connectedRef.current) { await showOutputRef.current(); terminal.current?.focus(); return; } lastTelnetAttempt.current = target; connectedWebModeRef.current = Boolean(webMode); connectLock.current = true; session.title(`Telnet · ${webMode ? webNodeName || device : directNodeName || host}`); const attempt = ++connectionVersion.current; const current = () => connectionVersion.current === attempt; setBusy(true); await showOutputRef.current();
       if (!everConnected.current) terminal.current?.reset();
       searchAddon.current?.clearDecorations();
@@ -854,7 +861,7 @@ export function TerminalPage({ telnetFiles, protocol, active, onShowOutput, font
         {directNodes.map(node => <option key={node.id} value={node.id}>本地直连 · {node.name} · {node.host}:{node.port}</option>)}
       </optgroup>}
       {webNodes.length > 0 && <optgroup label="Web 端连接">
-        {webNodes.map(node => <option key={node.id} value={node.id}>Web 端连接 · {node.name} · {node.address}</option>)}
+        {webNodes.map(node => <option key={node.id} value={node.id}>Web 端连接 · {node.name}{node.preset && !node.username ? '（未填账号）' : ''} · {node.address}</option>)}
       </optgroup>}
     </select>{webMode && <><label>设备/车号<input aria-label="设备号或车号" value={deviceQuery || device} onChange={e => { deviceSearchVersion.current++; setDevice(''); setDeviceName(''); setDeviceQuery(e.target.value); setDeviceMatches([]); setDeviceSearchOpen(false); }} placeholder="输入设备号或车号关键词" /></label>{deviceSearchOpen && <div className="device-search-results" role="listbox" aria-label="设备搜索结果">{deviceSearching ? <small>搜索中…</small> : deviceSearchError ? <small>{deviceSearchError}</small> : deviceMatches.length ? deviceMatches.map(item => <button role="option" aria-selected={device === item.number} key={item.number} title={`车号：${item.name || '未知'} · 设备号：${item.number}`} onClick={() => { deviceSearchVersion.current++; setDevice(item.number); setDeviceName(item.name); setDeviceQuery(''); setDeviceSearchOpen(false); setDeviceSearching(false); }}><i className={`device-status-dot ${item.online ? 'online' : 'offline'}`} aria-label={item.online ? '在线' : '离线'} />{`${item.name || '未知车号'} · ${item.number}`}</button>) : <small>没有匹配的设备</small>}</div>}</>}<div className="telnet-connection-actions"><button onClick={() => setEditorMode(webMode ? 'web' : 'direct')}>⚙ 设置</button><button ref={connectButton} className="primary" disabled={busy || !(webMode ? webAddress.trim() : host.trim())} onClick={() => void connectTelnet()}>连接</button><button onClick={() => { connectionVersion.current++; telnetFiles?.status(); setWebConnectionId(undefined); void api.telnetClose(); connectedRef.current = false; setConnected(false); resetKeepalive(); setStatus('已断开'); }}>断开</button><button onClick={() => terminal.current?.clear()}>清屏</button><label><input type="checkbox" checked={echo} onChange={e => { setEcho(e.target.checked); echoRef.current = e.target.checked; }} />本地回显</label></div>
       {(webConnectionId || (webMode && !connected)) ? <WebTelnetPeriodicSend key={webConnectionId} connectionId={webConnectionId} /> : <>

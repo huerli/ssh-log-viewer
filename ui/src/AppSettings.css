@@ -15,8 +15,6 @@ dialog.prefs-command-modal .inline { flex-wrap: wrap; gap: 6px; }
 .prefs-window {
   --prefs-line: color-mix(in srgb, var(--border) 68%, transparent);
   --prefs-selected: color-mix(in srgb, var(--accent) 15%, var(--panel));
-  --prefs-on: var(--accent-text);
-  --prefs-action: var(--accent);
   --prefs-block: color-mix(in srgb, var(--panel) 73%, var(--input));
   display: grid; grid-template-columns: 192px minmax(0, 1fr);
   width: min(862px, 100vw - 42px); height: min(562px, 100dvh - 42px);
@@ -24,8 +22,9 @@ dialog.prefs-command-modal .inline { flex-wrap: wrap; gap: 6px; }
   box-shadow: 0 20px 65px #13192335, 0 3px 13px #13192310; overflow: hidden;
   font-size: 13px; line-height: 1.5;
 }
-:root[data-theme=terracotta] .prefs-window { --prefs-action: #b3612c; --prefs-on: #9d4d1d; --muted: #816853; }
-:root[data-theme=amber] .prefs-window { --prefs-on: #854c11; }
+.prefs-window, .node-editor { --prefs-on: var(--accent-text); --prefs-action: var(--accent); }
+:root[data-theme=terracotta] :is(.prefs-window, .node-editor) { --prefs-action: #b3612c; --prefs-on: #9d4d1d; --muted: #816853; }
+:root[data-theme=amber] :is(.prefs-window, .node-editor) { --prefs-on: #854c11; }
 .prefs-window :is(h1, h2, h3, p) { margin: 0; }
 .prefs-window :is(h1, h2) { font-size: 19px; font-weight: 650; letter-spacing: .01em; }
 .prefs-window h3 { font-size: 14px; font-weight: 600; }

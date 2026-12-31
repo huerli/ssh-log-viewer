@@ -103,4 +103,4 @@
   border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
   color: var(--warning); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere;
 }
-.node-editor .serial-picker-trigger { height: 34px; font-size: 13px; }
+.node-editor .serial-picker-trigger { height: 36px; border-radius: 7px; font-size: 13px; }

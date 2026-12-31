@@ -9,8 +9,29 @@ export type DirectDraft = {
   keepaliveText?: string;
 };
 export type DirectNode = DirectDraft & { id: string };
-export type WebNode = { id: string; name: string; address: string; username: string; rememberPassword?: boolean; sshByDevice?: Record<string, string> };
+export type WebNode = { id: string; name: string; address: string; username: string; rememberPassword?: boolean; sshByDevice?: Record<string, string>; preset?: boolean };
 export const telnetNodesChanged = 'telnet-nodes-changed';
+
+const presetWebNodes: WebNode[] = (() => {
+  try {
+    const raw = typeof __PRESET_WEB_NODES__ !== 'undefined' && Array.isArray(__PRESET_WEB_NODES__) ? __PRESET_WEB_NODES__ : [];
+    return raw
+      .filter((item): item is { id: string; name: string; address: string } =>
+        Boolean(item && typeof item.id === 'string' && item.id && typeof item.name === 'string' && item.name.trim() && typeof item.address === 'string' && item.address.trim()))
+      .map(item => ({ id: item.id, name: item.name.trim(), address: item.address.trim(), username: '', rememberPassword: true, preset: true }));
+  } catch {
+    return [];
+  }
+})();
+const presetWebIds = new Set(presetWebNodes.map(node => node.id));
+
+function normalizeWebOrigin(address: string) {
+  return address.trim().split(/[?#]/)[0].replace(/\/+$/, '').toLowerCase();
+}
+
+export function isPresetWebNode(id: string) {
+  return presetWebIds.has(id);
+}
 
 function storedArray<T>(key: string, guard: (value: unknown) => value is T): T[] {
   try { const value: unknown = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(value) ? value.filter(guard) : []; } catch { return []; }
@@ -25,8 +46,27 @@ function isWebNode(value: unknown): value is WebNode {
   const node = value as Record<string, unknown>;
   return typeof node.id === 'string' && typeof node.name === 'string' && typeof node.address === 'string' && !!node.address.trim() && typeof node.username === 'string' && !!node.username.trim();
 }
+function readStoredWebNodes() { return storedArray('web-telnet-nodes', isWebNode); }
 export function readDirectNodes() { return storedArray('direct-telnet-nodes', isDirectNode); }
-export function readWebNodes() { return storedArray('web-telnet-nodes', isWebNode); }
+export function readWebNodes(): WebNode[] {
+  const stored = readStoredWebNodes();
+  if (!presetWebNodes.length) return stored;
+  const storedById = new Map(stored.map(node => [node.id, node]));
+  const customOrigins = new Set(stored.filter(node => !presetWebIds.has(node.id)).map(node => normalizeWebOrigin(node.address)));
+  const merged: WebNode[] = [];
+  for (const preset of presetWebNodes) {
+    const saved = storedById.get(preset.id);
+    if (saved) merged.push({ ...saved, preset: true });
+    else if (!customOrigins.has(normalizeWebOrigin(preset.address))) merged.push({ ...preset });
+  }
+  for (const node of stored) {
+    if (!presetWebIds.has(node.id)) merged.push(node);
+  }
+  return merged;
+}
+export function exportableWebNodes(): Omit<WebNode, 'id' | 'preset'>[] {
+  return readStoredWebNodes().map(({ id: _id, preset: _preset, ...node }) => node);
+}
 
 // Resolve the saved binding for the actual terminal, never the sidebar's next selection.
 export function linkedProfile(target: TerminalSeed): string | undefined {
@@ -42,7 +82,7 @@ export function linkedProfile(target: TerminalSeed): string | undefined {
 
 export function updateSshLinks(previous: string, next?: string) {
   return withWebWrite(() => {
-    const direct = readDirectNodes(), web = readWebNodes();
+    const direct = readDirectNodes(), web = readStoredWebNodes();
     let directChanged = false, webChanged = false;
     for (const node of direct) if (node.sshProfile === previous) {
       node.sshProfile = next;
@@ -84,9 +124,9 @@ async function withWebWrite(write: () => Promise<void> | void): Promise<void> {
 export function appendTelnetNodes(direct: Omit<DirectNode, 'id'>[], web: Omit<WebNode, 'id'>[]) {
   return withWebWrite(() => {
     const existingDirect = readDirectNodes();
-    const existingWeb = readWebNodes();
+    const existingWeb = readStoredWebNodes();
     const directNames = new Set(existingDirect.map(node => node.name.trim()));
-    const webNames = new Set(existingWeb.map(node => node.name.trim()));
+    const webNames = new Set(readWebNodes().map(node => node.name.trim()));
     const newDirect = direct.map(node => ({ ...node, id: crypto.randomUUID(), name: uniqueTransferName(node.name || node.host + ':' + node.port, directNames) }));
     const newWeb = web.map(node => ({ ...node, id: crypto.randomUUID(), name: uniqueTransferName(node.name || node.address, webNames) }));
     if (newDirect.length) localStorage.setItem('direct-telnet-nodes', JSON.stringify([...existingDirect, ...newDirect]));
@@ -120,25 +160,39 @@ export function updateDirectNode(id: string, node?: DirectNode) {
 
 export function deleteWebNode(id: string) {
   return withWebWrite(() => {
-    writeNodes('web-telnet-nodes', readWebNodes(), id);
+    if (isPresetWebNode(id)) throw new Error('内置 Web 节点不可删除。');
+    writeNodes('web-telnet-nodes', readStoredWebNodes(), id);
     window.dispatchEvent(new Event(telnetNodesChanged));
   });
 }
 
 export function saveWebNode(id: string, node: WebNode, saveCredentials: () => Promise<unknown>) {
   return withWebWrite(async () => {
-    const latest = readWebNodes();
-    const previous = latest.find(item => item.id === id);
-    writeNodes('web-telnet-nodes', latest, id, node);
+    const stored = readStoredWebNodes();
+    const visible = readWebNodes();
+    const { preset: _preset, ...clean } = node;
+    const presetEdit = Boolean(id && isPresetWebNode(id));
+    if (presetEdit) {
+      if (visible.some(item => item.id !== id && item.name.trim() === clean.name.trim())) {
+        throw new Error('同类型节点中已存在此名称，请使用其他名称。');
+      }
+    } else {
+      checkNode(visible, id, clean.name);
+    }
+    const previous = stored.find(item => item.id === id);
+    const index = stored.findIndex(item => item.id === id);
+    if (index >= 0) stored[index] = clean;
+    else stored.push(clean);
+    localStorage.setItem('web-telnet-nodes', JSON.stringify(stored));
     try {
       await saveCredentials();
     } catch (error) {
       // Restore just this entry. Another writer may have added unrelated nodes in the meantime.
-      const current = readWebNodes();
-      const index = current.findIndex(item => item.id === node.id);
-      if (index >= 0 && JSON.stringify(current[index]) === JSON.stringify(node)) {
-        if (previous) current[index] = previous;
-        else current.splice(index, 1);
+      const current = readStoredWebNodes();
+      const idx = current.findIndex(item => item.id === clean.id);
+      if (idx >= 0 && JSON.stringify(current[idx]) === JSON.stringify(clean)) {
+        if (previous) current[idx] = previous;
+        else current.splice(idx, 1);
         localStorage.setItem('web-telnet-nodes', JSON.stringify(current));
       }
       throw error;
